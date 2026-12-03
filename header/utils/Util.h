@@ -55,6 +55,8 @@ namespace Util {
     bool isSystemTransparencyEnabled();
     /// 唤醒目标窗口渲染管道（针对 Chrome/Edge/视频播放/全屏等 DirectComposition/MPO 场景，防后台冻结与黑屏）
     void nudgeWindowRendering(HWND hwnd);
+    /// 计算去除 Win32 隐形缩放阴影边后的纯净 DWM 缩略图源区域（最小化或异常时回退全尺寸）
+    RECT computeThumbnailSourceRect(HWND targetHwnd, const SIZE& srcSize);
 } // Util
 
 #endif //WIN_SWITCHER_UTIL_H

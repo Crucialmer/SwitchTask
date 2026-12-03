@@ -4,6 +4,7 @@
 #include <QKeyEvent>
 #include <QLoggingCategory>
 #include <future>
+#include <memory>
 #include "utils/Util.h"
 #include "widget.h"
 
@@ -78,6 +79,8 @@ LRESULT CALLBACK keyboardProc(int nCode, WPARAM wParam, LPARAM lParam) {
             };
 
             auto* targetWidget = Hooker::receiver.data();
+            const HWND receiverHwnd = Hooker::s_receiverHwnd.load(std::memory_order_acquire);
+            const bool isPopupActive = receiverHwnd && IsWindowVisible(receiverHwnd) && !IsIconic(receiverHwnd);
 
             if (isAltPressed && targetWidget) {
                 if (pKeyBoard->vkCode == VK_TAB) {
@@ -88,30 +91,33 @@ LRESULT CALLBACK keyboardProc(int nCode, WPARAM wParam, LPARAM lParam) {
                         s_ctrlTabDown = true;
                         // Ctrl+Alt+Tab：松手后切换器保持显示（pinned），Enter/点击确认，Esc 取消
                         qCDebug(lcHook) << "Ctrl+Alt+Tab detected!";
+                        Hooker::s_showRequestedAt.store(GetTickCount64(), std::memory_order_release);
                         QMetaObject::invokeMethod(targetWidget, "requestShowPinned", Qt::QueuedConnection);
                         return 1; // 阻止事件传递（拦截系统的 Ctrl+Alt+Tab 固定切换器）
                     }
                     qCDebug(lcHook) << "Alt+Tab detected!";
-                    const bool isPopupActive = Hooker::s_receiverHwnd && IsWindowVisible(Hooker::s_receiverHwnd) && !IsIconic(Hooker::s_receiverHwnd);
                     const bool isShiftPressed = verifyModifier(s_shiftDown, VK_SHIFT);
-                    if (isPopupActive) {
-                        // 弹出器已显示（pinned）：直接转发循环选择——不依赖键盘焦点，
-                        // 抢焦点失败（可见但非前台）时也能连续切换，且不刷新列表、不丢选择
-                        auto shiftModifier = isShiftPressed ? Qt::ShiftModifier : Qt::NoModifier;
+                    const auto shiftModifier = isShiftPressed ? Qt::ShiftModifier : Qt::NoModifier;
+                    const ULONGLONG nowMs = GetTickCount64();
+                    const ULONGLONG lastReqMs = Hooker::s_showRequestedAt.load(std::memory_order_acquire);
+                    const bool showRecentlyQueued = (lastReqMs != 0 && nowMs >= lastReqMs && (nowMs - lastReqMs) < 250);
+                    if (isPopupActive || showRecentlyQueued) {
+                        // 弹出器已显示或刚入队呼出：利用 Qt 事件队列 FIFO 顺序直接转发循环选择，
+                        // 根治快速连按 Alt+Tab+Tab 时第二下 Tab 误重置列表并吃掉切换的竞态
                         QApplication::postEvent(targetWidget, new QKeyEvent(QEvent::KeyPress, Qt::Key_Tab, Qt::AltModifier | shiftModifier));
-                    } else if (Hooker::s_receiverHwnd != GetForegroundWindow()) { // not Foreground
+                    } else if (receiverHwnd != GetForegroundWindow()) { // not Foreground
                         // 异步，防止阻塞；超过1s会导致被系统强制绕过，传递给下一个钩子
                         // 方案A：Alt+Tab 也走 pinned 模式——松开 Alt 后切换器保持显示，Enter/空格/点击确认，Esc 取消
+                        Hooker::s_showRequestedAt.store(nowMs, std::memory_order_release);
                         QMetaObject::invokeMethod(targetWidget, "requestShowPinned", Qt::QueuedConnection);
                     } else {
                         // 转发Alt+Tab给Widget
-                        auto shiftModifier = isShiftPressed ? Qt::ShiftModifier : Qt::NoModifier;
-                        auto tabDownEvent = new QKeyEvent(QEvent::KeyPress, Qt::Key_Tab, Qt::AltModifier | shiftModifier);
-                        QApplication::postEvent(targetWidget, tabDownEvent); // async
+                        QApplication::postEvent(targetWidget, new QKeyEvent(QEvent::KeyPress, Qt::Key_Tab, Qt::AltModifier | shiftModifier)); // async
                     }
                     return 1; // 阻止事件传递
                 } else if (pKeyBoard->vkCode == VK_OEM_3) { // ~`
                     qCDebug(lcHook) << "Alt+` detected!";
+                    Hooker::s_altGroupActive.store(true, std::memory_order_release);
                     auto shiftModifier = verifyModifier(s_shiftDown, VK_SHIFT) ? Qt::ShiftModifier : Qt::NoModifier;
                     auto event = new QKeyEvent(QEvent::KeyPress, Qt::Key_QuoteLeft, Qt::AltModifier | shiftModifier);
                     QApplication::postEvent(targetWidget, event); // async
@@ -121,16 +127,15 @@ LRESULT CALLBACK keyboardProc(int nCode, WPARAM wParam, LPARAM lParam) {
 
             // 弹出器显示中（pinned）：接管选择/确认/取消键——不依赖系统键盘焦点。
             const HWND fgHwnd = GetForegroundWindow();
-            const bool isForeground = (Hooker::s_receiverHwnd && fgHwnd == Hooker::s_receiverHwnd);
-            const bool popupActive = Hooker::s_receiverHwnd && IsWindowVisible(Hooker::s_receiverHwnd) && !IsIconic(Hooker::s_receiverHwnd);
-            if (popupActive && targetWidget) {
+            const bool isForeground = (receiverHwnd && fgHwnd == receiverHwnd);
+            if (isPopupActive && targetWidget) {
                 const bool ctrl = verifyModifier(s_ctrlDown, VK_CONTROL);
                 const bool winPressed = verifyWin();
                 const bool shiftPressed = verifyModifier(s_shiftDown, VK_SHIFT);
                 int qtKey = 0;
-                if (!winPressed && isForeground) {
+                if (!winPressed) {
                     switch (pKeyBoard->vkCode) {
-                        // Alt 按住时 Tab/` 已由上方分支处理
+                        // Alt 按住时 Tab/` 已由上方分支处理；Esc/方向键/Tab 即使弹窗抢焦点失败也保持可控
                         case VK_TAB:    if (!isAltPressed && !ctrl) qtKey = Qt::Key_Tab; break;
                         case VK_OEM_3:  if (!isAltPressed && !ctrl) qtKey = Qt::Key_QuoteLeft; break;
                         case VK_RETURN: if (!ctrl && isForeground) qtKey = Qt::Key_Return; break; // 确认键有副作用：仅弹窗持有前台时接管（防止吞掉其他程序里的回车）
@@ -181,10 +186,14 @@ LRESULT CALLBACK keyboardProc(int nCode, WPARAM wParam, LPARAM lParam) {
                 s_wDown = false; // Ctrl+W 释放：重置自动重复守卫
 
             auto* targetWidget = Hooker::receiver.data();
-            if ((pKeyBoard->vkCode == VK_LMENU || pKeyBoard->vkCode == VK_RMENU) && targetWidget) {
-                qCDebug(lcHook) << "Alt released!";
-                auto event = new QKeyEvent(QEvent::KeyRelease, Qt::Key_Alt, Qt::NoModifier);
-                QApplication::postEvent(targetWidget, event); // async
+            if ((pKeyBoard->vkCode == VK_LMENU || pKeyBoard->vkCode == VK_RMENU || pKeyBoard->vkCode == VK_MENU) && targetWidget) {
+                const HWND receiverHwnd = Hooker::s_receiverHwnd.load(std::memory_order_acquire);
+                const bool isPopupActive = receiverHwnd && IsWindowVisible(receiverHwnd) && !IsIconic(receiverHwnd);
+                if (Hooker::s_altGroupActive.exchange(false, std::memory_order_acq_rel) || isPopupActive) {
+                    qCDebug(lcHook) << "Alt released!";
+                    auto event = new QKeyEvent(QEvent::KeyRelease, Qt::Key_Alt, Qt::NoModifier);
+                    QApplication::postEvent(targetWidget, event); // async
+                }
             }
         }
     }
@@ -201,12 +210,12 @@ KeyboardHooker::KeyboardHooker(QWidget* _receiver) {
         return;
     }
     KeyboardHooker::receiver = _receiver;
-    KeyboardHooker::s_receiverHwnd = reinterpret_cast<HWND>(_receiver->winId());
+    KeyboardHooker::s_receiverHwnd.store(reinterpret_cast<HWND>(_receiver->winId()), std::memory_order_release);
 
-    std::promise<bool> installedPromise;
-    auto installedFuture = installedPromise.get_future();
+    auto installedPromise = std::make_shared<std::promise<bool>>();
+    auto installedFuture = installedPromise->get_future();
 
-    m_thread = std::thread([this, &installedPromise]() {
+    m_thread = std::thread([this, installedPromise]() {
         // 强制创建线程消息队列
         MSG msg;
         PeekMessageW(&msg, nullptr, WM_USER, WM_USER, PM_NOREMOVE);
@@ -223,11 +232,12 @@ KeyboardHooker::KeyboardHooker(QWidget* _receiver) {
 
         HHOOK h_keyboard = SetWindowsHookExW(WH_KEYBOARD_LL, (HOOKPROC) keyboardProc, GetModuleHandleW(nullptr), 0);
         if (!h_keyboard) {
-            installedPromise.set_value(false);
+            installedPromise->set_value(false);
             return;
         }
 
-        installedPromise.set_value(true);
+        KeyboardHooker::s_installed.store(true, std::memory_order_release);
+        installedPromise->set_value(true);
 
         // 独立专属消息循环：永远不被 GUI 主线程的绘制、计算或 I/O 阻塞
         while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
@@ -236,6 +246,7 @@ KeyboardHooker::KeyboardHooker(QWidget* _receiver) {
         }
 
         UnhookWindowsHookEx(h_keyboard);
+        KeyboardHooker::s_installed.store(false, std::memory_order_release);
     });
 
     if (installedFuture.wait_for(std::chrono::seconds(2)) == std::future_status::ready && installedFuture.get()) {
@@ -246,6 +257,10 @@ KeyboardHooker::KeyboardHooker(QWidget* _receiver) {
 }
 
 KeyboardHooker::~KeyboardHooker() {
+    KeyboardHooker::s_installed.store(false, std::memory_order_release);
+    KeyboardHooker::s_receiverHwnd.store(nullptr, std::memory_order_release);
+    KeyboardHooker::s_showRequestedAt.store(0, std::memory_order_release);
+    KeyboardHooker::s_altGroupActive.store(false, std::memory_order_release);
     if (const DWORD tid = m_threadId.load(std::memory_order_acquire); tid != 0) {
         PostThreadMessageW(tid, WM_QUIT, 0, 0);
         if (m_thread.joinable()) {
@@ -253,6 +268,5 @@ KeyboardHooker::~KeyboardHooker() {
         }
     }
     KeyboardHooker::receiver = nullptr;
-    KeyboardHooker::s_receiverHwnd = nullptr;
     qDebug() << "KeyboardHooker uninstalled";
 }

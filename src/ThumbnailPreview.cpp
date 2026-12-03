@@ -4,9 +4,11 @@
 #include "utils/setWindowBlur.h"
 #include <QPainter>
 #include <QResizeEvent>
+#include <QShowEvent>
 #include <QHideEvent>
 #include <QMouseEvent>
 #include <QEnterEvent>
+#include <QEvent>
 #include <QEasingCurve>
 #include <QVariantAnimation>
 #include <QApplication>
@@ -46,6 +48,18 @@ ThumbnailPopupWidget::ThumbnailPopupWidget(QWidget* parent)
         update();
     });
 
+    m_nudgeTimer = new QTimer(this);
+    m_nudgeTimer->setSingleShot(true);
+    connect(m_nudgeTimer, &QTimer::timeout, this, [this] {
+        if (!m_targetHwnd || !m_hThumbnail || !IsWindow(m_targetHwnd)) return;
+        Util::nudgeWindowRendering(m_targetHwnd);
+        updateThumbnailProperties(true);
+        if (m_nudgeStep == 0) {
+            m_nudgeStep = 1;
+            m_nudgeTimer->start(70); // 首轮 50ms + 70ms = 120ms 复核脉冲
+        }
+    });
+
     applyTheme();
 }
 
@@ -57,15 +71,28 @@ void ThumbnailPopupWidget::applyTheme() {
     m_isDark = Theme::isSwitcherDark();
     m_transparent = Theme::isTransparencyEnabled();
     if (HWND hwnd = hWnd()) {
-        setWindowBlur(hwnd);
+        setWindowBlur(hwnd, m_transparent);
+        applyWindowContinuousRegion(hwnd, QRectF(rect()), 18.0, devicePixelRatioF(), m_transparent);
     }
     update();
 }
 
 void ThumbnailPopupWidget::releaseThumbnail() {
+    if (m_nudgeTimer) m_nudgeTimer->stop();
+    m_nudgeStep = 0;
+    m_hasLastDestRect = false;
     if (m_hThumbnail) {
         DwmUnregisterThumbnail(m_hThumbnail);
         m_hThumbnail = nullptr;
+    }
+}
+
+void ThumbnailPopupWidget::scheduleRenderNudge(HWND hwnd) {
+    if (!hwnd || !IsWindow(hwnd)) return;
+    Util::nudgeWindowRendering(hwnd);
+    if (m_nudgeTimer) {
+        m_nudgeStep = 0;
+        m_nudgeTimer->start(50);
     }
 }
 
@@ -75,14 +102,17 @@ QSize ThumbnailPopupWidget::querySourceSize() const {
     if (m_hThumbnail) {
         SIZE srcSize = {0, 0};
         if (SUCCEEDED(DwmQueryThumbnailSourceSize(m_hThumbnail, &srcSize)) && srcSize.cx > 0 && srcSize.cy > 0) {
-            return {static_cast<int>(srcSize.cx), static_cast<int>(srcSize.cy)};
+            const RECT rcSrc = Util::computeThumbnailSourceRect(m_targetHwnd, srcSize);
+            return {static_cast<int>(rcSrc.right - rcSrc.left), static_cast<int>(rcSrc.bottom - rcSrc.top)};
         }
     }
 
     RECT rc;
     if (GetWindowRect(m_targetHwnd, &rc)) {
-        int w = rc.right - rc.left;
-        int h = rc.bottom - rc.top;
+        const SIZE fallbackSize{rc.right - rc.left, rc.bottom - rc.top};
+        const RECT rcSrc = Util::computeThumbnailSourceRect(m_targetHwnd, fallbackSize);
+        int w = static_cast<int>(rcSrc.right - rcSrc.left);
+        int h = static_cast<int>(rcSrc.bottom - rcSrc.top);
         if (w > 0 && h > 0) return {w, h};
     }
     return {};
@@ -103,6 +133,13 @@ void ThumbnailPopupWidget::showForWindow(HWND targetHwnd, const QRect& iconGloba
         m_targetHwnd = targetHwnd;
     }
 
+    // 先确保注册了 DWM 缩略图，以便 updatePopupGeometry() 中的 querySourceSize() 立即获取 DWM 真实源尺寸
+    if (!m_hThumbnail && m_targetHwnd && IsWindow(m_targetHwnd)) {
+        HRESULT hr = DwmRegisterThumbnail(hWnd(), m_targetHwnd, &m_hThumbnail);
+        qInfo() << "Popup DwmRegisterThumbnail:" << Qt::hex << hr << "dest:" << hWnd() << "src:" << m_targetHwnd;
+        scheduleRenderNudge(m_targetHwnd);
+    }
+
     updatePopupGeometry(iconGlobalRect, m_targetScreen);
 
     if (!isVisible()) {
@@ -114,27 +151,7 @@ void ThumbnailPopupWidget::showForWindow(HWND targetHwnd, const QRect& iconGloba
         }
     }
 
-    // 必须在窗口具有真实 HWND 后注册 DWM 缩略图（destHwnd 必须为 Top-Level 窗口）
-    if (!m_hThumbnail && m_targetHwnd && IsWindow(m_targetHwnd)) {
-        HRESULT hr = DwmRegisterThumbnail(hWnd(), m_targetHwnd, &m_hThumbnail);
-        qInfo() << "Popup DwmRegisterThumbnail:" << Qt::hex << hr << "dest:" << hWnd() << "src:" << m_targetHwnd;
-        Util::nudgeWindowRendering(m_targetHwnd);
-        // 50ms 与 120ms 两次微脉冲刷新：等待后台 Chromium 收到 un-occluded 信号并完成首帧解码输出
-        QTimer::singleShot(50, this, [this, hwnd = m_targetHwnd] {
-            if (m_targetHwnd == hwnd && m_hThumbnail) {
-                Util::nudgeWindowRendering(hwnd);
-                updateThumbnailProperties();
-            }
-        });
-        QTimer::singleShot(120, this, [this, hwnd = m_targetHwnd] {
-            if (m_targetHwnd == hwnd && m_hThumbnail) {
-                Util::nudgeWindowRendering(hwnd);
-                updateThumbnailProperties();
-            }
-        });
-    }
-
-    updateThumbnailProperties();
+    updateThumbnailProperties(true);
     update();
 }
 
@@ -144,25 +161,13 @@ void ThumbnailPopupWidget::setTargetWindow(HWND targetHwnd) {
     m_targetHwnd = targetHwnd;
 
     if (isVisible() && m_targetScreen) {
-        updatePopupGeometry(m_lastIconGlobalRect, m_targetScreen);
         if (m_targetHwnd && IsWindow(m_targetHwnd)) {
             HRESULT hr = DwmRegisterThumbnail(hWnd(), m_targetHwnd, &m_hThumbnail);
             qInfo() << "Popup DwmRegisterThumbnail:" << Qt::hex << hr << "dest:" << hWnd() << "src:" << m_targetHwnd;
-            Util::nudgeWindowRendering(m_targetHwnd);
-            QTimer::singleShot(50, this, [this, hwnd = m_targetHwnd] {
-                if (m_targetHwnd == hwnd && m_hThumbnail) {
-                    Util::nudgeWindowRendering(hwnd);
-                    updateThumbnailProperties();
-                }
-            });
-            QTimer::singleShot(120, this, [this, hwnd = m_targetHwnd] {
-                if (m_targetHwnd == hwnd && m_hThumbnail) {
-                    Util::nudgeWindowRendering(hwnd);
-                    updateThumbnailProperties();
-                }
-            });
-            updateThumbnailProperties();
+            scheduleRenderNudge(m_targetHwnd);
         }
+        updatePopupGeometry(m_lastIconGlobalRect, m_targetScreen);
+        updateThumbnailProperties(true);
         update();
     }
 }
@@ -177,7 +182,7 @@ void ThumbnailPopupWidget::hidePopup() {
     m_targetHwnd = nullptr;
 }
 
-void ThumbnailPopupWidget::updateThumbnailProperties() {
+void ThumbnailPopupWidget::updateThumbnailProperties(bool force) {
     if (!m_hThumbnail || !m_targetHwnd || !IsWindow(m_targetHwnd) || !isVisible()) {
         return;
     }
@@ -191,13 +196,17 @@ void ThumbnailPopupWidget::updateThumbnailProperties() {
         }
     }
 
+    const RECT rcSource = Util::computeThumbnailSourceRect(m_targetHwnd, srcSize);
+    const LONG srcW = rcSource.right - rcSource.left;
+    const LONG srcH = rcSource.bottom - rcSource.top;
+
     // 10px 留白与外圆角 r=18 + 内井 r=10 同心呼应
     QRect contentRect = rect().adjusted(10, 10, -10, -10);
     if (contentRect.width() <= 0 || contentRect.height() <= 0) return;
 
     QRect fitRect = contentRect;
-    if (srcSize.cx > 0 && srcSize.cy > 0) {
-        double aspect = static_cast<double>(srcSize.cx) / static_cast<double>(srcSize.cy);
+    if (srcW > 0 && srcH > 0) {
+        double aspect = static_cast<double>(srcW) / static_cast<double>(srcH);
         int targetW = contentRect.width();
         int targetH = qRound(targetW / aspect);
         if (targetH > contentRect.height()) {
@@ -210,24 +219,31 @@ void ThumbnailPopupWidget::updateThumbnailProperties() {
     }
     m_lastFitRect = fitRect;
 
-    // Per-Monitor V2 物理像素坐标映射
+    // Per-Monitor V2 物理像素坐标映射（使用排他式 right/bottom：left + width / top + height，消除 QRect::right() -1px 偏移）
     const qreal dpr = devicePixelRatioF();
     RECT rcDest;
     rcDest.left   = qRound(fitRect.left() * dpr);
     rcDest.top    = qRound(fitRect.top() * dpr);
-    rcDest.right  = qRound(fitRect.right() * dpr);
-    rcDest.bottom = qRound(fitRect.bottom() * dpr);
+    rcDest.right  = qRound((fitRect.left() + fitRect.width()) * dpr);
+    rcDest.bottom = qRound((fitRect.top() + fitRect.height()) * dpr);
 
     if (rcDest.right <= rcDest.left || rcDest.bottom <= rcDest.top) return;
+    if (!force && m_hasLastDestRect &&
+        m_lastDestRect.left == rcDest.left && m_lastDestRect.top == rcDest.top &&
+        m_lastDestRect.right == rcDest.right && m_lastDestRect.bottom == rcDest.bottom) {
+        return; // 去重：m_posAnim 与 resizeEvent 同帧触发时免重复 DWM IPC
+    }
+    m_lastDestRect = rcDest;
+    m_hasLastDestRect = true;
 
     DWM_THUMBNAIL_PROPERTIES props = {};
     props.dwFlags = DWM_TNP_RECTDESTINATION | DWM_TNP_VISIBLE | DWM_TNP_OPACITY;
     props.rcDestination = rcDest;
     props.opacity = 255;
     props.fVisible = TRUE;
-    if (srcSize.cx > 0 && srcSize.cy > 0) {
+    if (srcW > 0 && srcH > 0) {
         props.dwFlags |= DWM_TNP_RECTSOURCE;
-        props.rcSource = RECT{0, 0, srcSize.cx, srcSize.cy};
+        props.rcSource = rcSource;
     }
 
     DwmUpdateThumbnailProperties(m_hThumbnail, &props);
@@ -238,8 +254,8 @@ void ThumbnailPopupWidget::updatePopupGeometry(const QRect& iconGlobalRect, QScr
     if (!screen) return;
 
     const QRect avail = screen->availableGeometry();
-    const int kMaxW = qBound(540, qRound(avail.width() * 0.35), 2400);
-    const int kMaxH = qBound(340, qRound(avail.height() * 0.35), 1500);
+    const int kMaxW = qBound(420, qRound(avail.width() * 0.35), 2400);
+    const int kMaxH = qBound(260, qRound(avail.height() * 0.35), 1500);
     const int kMinW = qRound(kMaxW * 0.45);
     const int kMinH = qRound(kMaxH * 0.45);
     constexpr int kPadding = 20;
@@ -269,7 +285,11 @@ void ThumbnailPopupWidget::updatePopupGeometry(const QRect& iconGlobalRect, QScr
     if (x < avail.left() + 8) x = avail.left() + 8;
     if (x + cardW > avail.right() - 8) x = avail.right() - 8 - cardW;
     if (y < avail.top() + 8) {
-        y = iconGlobalRect.bottom() + 12;
+        // 向下翻转时跳过底部居中任务标题区（约 44px）并夹取屏幕底边
+        y = iconGlobalRect.bottom() + 44;
+        if (y + cardH > avail.bottom() - 8)
+            y = avail.bottom() - 8 - cardH;
+        y = qMax(avail.top() + 8, y);
     }
 
     QRect targetGeo(x, y, cardW, cardH);
@@ -284,8 +304,23 @@ void ThumbnailPopupWidget::updatePopupGeometry(const QRect& iconGlobalRect, QScr
     }
 }
 
+bool ThumbnailPopupWidget::event(QEvent* event) {
+    if (event->type() == QEvent::DevicePixelRatioChange) {
+        applyWindowContinuousRegion(hWnd(), QRectF(rect()), 18.0, devicePixelRatioF(), m_transparent);
+        updateThumbnailProperties(true);
+    }
+    return QWidget::event(event);
+}
+
+void ThumbnailPopupWidget::showEvent(QShowEvent* event) {
+    QWidget::showEvent(event);
+    setWindowBlur(hWnd(), m_transparent);
+    applyWindowContinuousRegion(hWnd(), QRectF(rect()), 18.0, devicePixelRatioF(), m_transparent);
+}
+
 void ThumbnailPopupWidget::resizeEvent(QResizeEvent* event) {
     QWidget::resizeEvent(event);
+    applyWindowContinuousRegion(hWnd(), QRectF(rect()), 18.0, devicePixelRatioF(), m_transparent);
     updateThumbnailProperties();
 }
 

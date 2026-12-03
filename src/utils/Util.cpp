@@ -239,6 +239,8 @@ namespace Util {
         static QHash<QString, QString> descCache;
         if (const auto it = descCache.constFind(path); it != descCache.constEnd())
             return it.value();
+        if (descCache.size() >= 512)
+            descCache.clear();
 
         QString desc = QFileInfo(path).completeBaseName(); // fallback to base name
 
@@ -1068,5 +1070,34 @@ bool isTaskbarWindow(HWND hwnd) {
             }
             return TRUE;
         }, reinterpret_cast<LPARAM>(&ctx));
+    }
+
+    RECT computeThumbnailSourceRect(HWND targetHwnd, const SIZE& srcSize) {
+        RECT fallback{0, 0, srcSize.cx, srcSize.cy};
+        if (!targetHwnd || !IsWindow(targetHwnd) || IsIconic(targetHwnd) || srcSize.cx <= 0 || srcSize.cy <= 0)
+            return fallback;
+
+        RECT winRect{};
+        RECT extRect{};
+        if (!GetWindowRect(targetHwnd, &winRect))
+            return fallback;
+        if (FAILED(DwmGetWindowAttribute(targetHwnd, DWMWA_EXTENDED_FRAME_BOUNDS, &extRect, sizeof(extRect))))
+            return fallback;
+
+        const LONG winW = winRect.right - winRect.left;
+        const LONG winH = winRect.bottom - winRect.top;
+        // DWM 源尺寸需与窗口外框一致（差值 <= 2px），否则说明 DWM 处于缩放态或特殊表示态，保守回退
+        if (qAbs(winW - srcSize.cx) > 2 || qAbs(winH - srcSize.cy) > 2)
+            return fallback;
+
+        const LONG trimL = qBound<LONG>(0, extRect.left - winRect.left, 32);
+        const LONG trimT = qBound<LONG>(0, extRect.top - winRect.top, 32);
+        const LONG trimR = qBound<LONG>(0, winRect.right - extRect.right, 32);
+        const LONG trimB = qBound<LONG>(0, winRect.bottom - extRect.bottom, 32);
+
+        RECT trimmed{trimL, trimT, srcSize.cx - trimR, srcSize.cy - trimB};
+        if (trimmed.right - trimmed.left <= 32 || trimmed.bottom - trimmed.top <= 32)
+            return fallback;
+        return trimmed;
     }
 } // Util

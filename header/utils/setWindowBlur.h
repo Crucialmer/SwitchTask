@@ -2,6 +2,7 @@
 #define SETWINDOWBLUR_H
 
 #include <windows.h>
+#include <QRectF>
 
 typedef enum _WINDOWCOMPOSITIONATTRIB {
     WCA_UNDEFINED = 0,
@@ -37,6 +38,7 @@ typedef struct _WINDOWCOMPOSITIONATTRIBDATA {
 } WINDOWCOMPOSITIONATTRIBDATA;
 
 typedef enum _ACCENT_STATE {
+    ACCENT_DISABLED = 0,
     ACCENT_ENABLE_GRADIENT = 1,
     ACCENT_ENABLE_TRANSPARENTGRADIENT = 2,
     ACCENT_ENABLE_BLURBEHIND = 3,
@@ -53,6 +55,7 @@ typedef struct _ACCENT_POLICY {
 
 typedef BOOL(WINAPI* pfnSetWindowCompositionAttribute)(HWND, WINDOWCOMPOSITIONATTRIBDATA*);
 
-void setWindowBlur(HWND hWnd);
+void setWindowBlur(HWND hWnd, bool enable = true);
+void applyWindowContinuousRegion(HWND hWnd, const QRectF& logicalRect, qreal logicalRadius, qreal dpr, bool enableClip = true);
 
 #endif // SETWINDOWBLUR_H

@@ -18,6 +18,10 @@
 #include <QElapsedTimer>
 #include <QVariantAnimation>
 #include <QEasingCurve>
+#include <QSignalBlocker>
+#include <QShowEvent>
+#include <QResizeEvent>
+#include <QEvent>
 #include <QImage>
 #include <QMetaEnum>
 #include <QFontMetrics>
@@ -87,12 +91,9 @@ Widget::Widget(QWidget* parent) : QWidget(parent), ui(new Ui::Widget) {
     // will not take ownership of delegate
     iconDelegate = new IconOnlyDelegate(
         lw,
-        Theme::selectionFillTop(),
-        Theme::selectionFillBottom(),
-        Theme::selectionStroke(),
-        Theme::selectionInnerHighlight(),
         Theme::hoverFill(),
-        Theme::hoverStroke()
+        Theme::hoverStroke(),
+        Theme::isSwitcherDark()
     );
     lw->setItemDelegate(iconDelegate);
 
@@ -104,6 +105,40 @@ Widget::Widget(QWidget* parent) : QWidget(parent), ui(new Ui::Widget) {
         if (!stageRect.isEmpty())
             update(stageRect.adjusted(-4, -4, 4, 4));
     });
+
+    lensAnim = new QVariantAnimation(this);
+    lensAnim->setDuration(95);
+    lensAnim->setEasingCurve(QEasingCurve::OutCubic);
+    connect(lensAnim, &QVariantAnimation::valueChanged, this, [this](const QVariant& v) {
+        const qreal t = v.toReal();
+        const QRectF oldRect = lensCurrentRect;
+        lensCurrentRect = QRectF(
+            lensStartRect.x() + (lensTargetRect.x() - lensStartRect.x()) * t,
+            lensStartRect.y() + (lensTargetRect.y() - lensStartRect.y()) * t,
+            lensStartRect.width() + (lensTargetRect.width() - lensStartRect.width()) * t,
+            lensStartRect.height() + (lensTargetRect.height() - lensStartRect.height()) * t
+        );
+        const QRect dirty = oldRect.united(lensCurrentRect).toAlignedRect().adjusted(-4, -4, 4, 4);
+        if (!dirty.isEmpty())
+            update(dirty);
+    });
+
+    stageNudgeTimer = new QTimer(this);
+    stageNudgeTimer->setSingleShot(true);
+    connect(stageNudgeTimer, &QTimer::timeout, this, [this] {
+        if (!stageTargetHwnd || !stageThumbnail || !IsWindow(stageTargetHwnd)) return;
+        Util::nudgeWindowRendering(stageTargetHwnd);
+        updateStageThumbnailProperties();
+        if (stageNudgeStep == 0) {
+            stageNudgeStep = 1;
+            stageNudgeTimer->start(70); // 50ms + 70ms = 120ms 复核脉冲
+        }
+    });
+
+    thumbCoalesceTimer = new QTimer(this);
+    thumbCoalesceTimer->setSingleShot(true);
+    thumbCoalesceTimer->setInterval(16);
+    connect(thumbCoalesceTimer, &QTimer::timeout, this, &Widget::updateThumbnailForCurrentItemNow);
 
     lw->installEventFilter(this);
     // 鼠标事件实际投递给列表的 viewport（不是 QListWidget 本身，QAbstractScrollArea 子类的经典坑）——
@@ -135,7 +170,10 @@ Widget::Widget(QWidget* parent) : QWidget(parent), ui(new Ui::Widget) {
     connect(lw, &QListWidget::currentItemChanged, this, [this](QListWidgetItem* cur, QListWidgetItem*) {
         if (cur) {
             showLabelForItem(cur);
-            updateThumbnailForCurrentItem();
+            updateSelectionLens(this->isVisible());
+            // 鼠标无按键移动（悬停快扫）走 16ms 合帧防抖，键盘切换即时同步缩略图
+            const bool isHoverOnly = (QApplication::mouseButtons() == Qt::NoButton) && lw->viewport()->underMouse();
+            updateThumbnailForCurrentItem(isHoverOnly);
         }
     });
 
@@ -150,6 +188,15 @@ Widget::Widget(QWidget* parent) : QWidget(parent), ui(new Ui::Widget) {
     });
 
     connect(qApp, &QApplication::focusWindowChanged, this, [this](QWindow* focusWindow) {
+        if (!this->isVisible()) return;
+        const bool isSelfWindow = (focusWindow == this->windowHandle()) ||
+            (popupWidget && popupWidget->windowHandle() && focusWindow == popupWidget->windowHandle());
+        if (focusWindow != nullptr && !isSelfWindow) {
+            // 焦点切往同进程设置/更新窗口或菜单时，自动隐藏切换器
+            pinned = false;
+            hide();
+            return;
+        }
         if (focusWindow == nullptr) {
             const bool overPopup = popupWidget && popupWidget->isVisible() && popupWidget->underMouse();
             if (!this->underMouse() && !overPopup) { // hide when lost focus & mouse outside (means user choose to)
@@ -171,11 +218,34 @@ Widget::~Widget() {
     delete ui;
 }
 
+bool Widget::event(QEvent* event) {
+    if (event->type() == QEvent::DevicePixelRatioChange) {
+        applyWindowContinuousRegion(hWnd(), QRectF(rect()), 24.0, devicePixelRatioF(), cachedTransparent);
+        updateStageThumbnailProperties();
+    }
+    return QWidget::event(event);
+}
+
+void Widget::showEvent(QShowEvent* event) {
+    QWidget::showEvent(event);
+    setWindowBlur(hWnd(), cachedTransparent);
+    applyWindowContinuousRegion(hWnd(), QRectF(rect()), 24.0, devicePixelRatioF(), cachedTransparent);
+    updateSelectionLens(false);
+}
+
+void Widget::resizeEvent(QResizeEvent* event) {
+    QWidget::resizeEvent(event);
+    applyWindowContinuousRegion(hWnd(), QRectF(rect()), 24.0, devicePixelRatioF(), cachedTransparent);
+}
+
 void Widget::hideEvent(QHideEvent* event) {
     QWidget::hideEvent(event);
     stageHovered = false;
     stageHoverProgress = 0.0;
     if (stageHoverAnim) stageHoverAnim->stop();
+    if (lensAnim) lensAnim->stop();
+    if (thumbCoalesceTimer) thumbCoalesceTimer->stop();
+    lensCurrentRect = QRectF();
     unsetCursor();
     hideThumbnails();
 }
@@ -264,12 +334,12 @@ bool Widget::forceShow() {
 
     // 严禁调用 showMinimized()/showNormal() 强刷焦点：
     // 最小化会触发系统 DWM 广播并打断 Chromium DirectComposition 硬件视频交换链，导致 YouTube 播放器白屏/黑屏。
-    // 采用 AttachThreadInput 标准安全方案进行前台协同接管：
+    // 采用 AttachThreadInput 标准安全方案进行前台协同接管（加 IsHungAppWindow 防护避免挂起窗口拖死主线程）：
     if (!isForeground()) {
         HWND hFore = GetForegroundWindow();
         DWORD foreThread = hFore ? GetWindowThreadProcessId(hFore, nullptr) : 0;
         DWORD curThread = GetCurrentThreadId();
-        if (foreThread && foreThread != curThread) {
+        if (foreThread && foreThread != curThread && !IsHungAppWindow(hFore)) {
             AttachThreadInput(curThread, foreThread, TRUE);
             SetForegroundWindow(hWnd());
             SetWindowPos(hWnd(), HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
@@ -279,6 +349,7 @@ bool Widget::forceShow() {
             SetWindowPos(hWnd(), HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
         }
     }
+    updateSelectionLens(false);
     updateThumbnailForCurrentItem();
     if (kTimingEnabled)
         qInfo().nospace() << "[timing] forceShow " << fgTimer.elapsed() << "ms foreground=" << isForeground();
@@ -361,16 +432,14 @@ void Widget::applyTheme() {
     cachedThumbMode = CFG.getThumbnailMode();
 
     // 窗口材质：支持 Windows 11/10 DWM 磨砂模糊（遵循系统「透明效果」开关）
-    setWindowBlur(hWnd());
+    setWindowBlur(hWnd(), cachedTransparent);
+    applyWindowContinuousRegion(hWnd(), QRectF(rect()), 24.0, devicePixelRatioF(), cachedTransparent);
     ui->label->setStyleSheet(QStringLiteral("color: %1;").arg(Theme::labelColor().name()));
     if (iconDelegate) {
         iconDelegate->setColors(
-            Theme::selectionFillTop(),
-            Theme::selectionFillBottom(),
-            Theme::selectionStroke(),
-            Theme::selectionInnerHighlight(),
             Theme::hoverFill(),
-            Theme::hoverStroke()
+            Theme::hoverStroke(),
+            cachedIsDark
         );
     }
     if (popupWidget) {
@@ -439,6 +508,49 @@ void Widget::mouseMoveEvent(QMouseEvent* event) {
 void Widget::leaveEvent(QEvent* event) {
     setStageHovered(false);
     QWidget::leaveEvent(event);
+    // 若先前鼠标停留在面板上而焦点已被其他热键抢走，光标移出时自动收起防止变成僵尸置顶窗
+    if (this->isVisible() && !isForeground()) {
+        const bool overPopup = popupWidget && popupWidget->isVisible() && popupWidget->underMouse();
+        if (!overPopup) {
+            pinned = false;
+            hide();
+        }
+    }
+}
+
+void Widget::updateSelectionLens(bool animate) {
+    if (!lw) return;
+    auto* cur = lw->currentItem();
+    if (!cur) {
+        lensCurrentRect = QRectF();
+        lensTargetRect = QRectF();
+        if (lensAnim) lensAnim->stop();
+        update();
+        return;
+    }
+
+    const QRect itemRect = lw->visualItemRect(cur);
+    if (!itemRect.isValid()) return;
+    const QRectF target(
+        lw->mapTo(this, itemRect.topLeft()),
+        QSizeF(itemRect.size())
+    );
+    const QRectF prevUnion = lensCurrentRect.united(target);
+    lensTargetRect = target;
+
+    if (!animate || !this->isVisible() || lensCurrentRect.isEmpty() || !lensAnim) {
+        if (lensAnim) lensAnim->stop();
+        lensCurrentRect = target;
+        update(prevUnion.toAlignedRect().adjusted(-4, -4, 4, 4));
+        return;
+    }
+
+    if (lensCurrentRect == target) return;
+    lensAnim->stop();
+    lensStartRect = lensCurrentRect;
+    lensAnim->setStartValue(0.0);
+    lensAnim->setEndValue(1.0);
+    lensAnim->start();
 }
 
 void Widget::paintEvent(QPaintEvent*) { // 不绘制会导致鼠标穿透背景
@@ -459,6 +571,51 @@ void Widget::paintEvent(QPaintEvent*) { // 不绘制会导致鼠标穿透背景
             f.setPointSize(10);
             painter.setFont(f);
             painter.drawText(stageRect, Qt::AlignCenter, QStringLiteral("窗口已最小化或暂无实时画面"));
+        } else if (IsIconic(stageTargetHwnd)) {
+            // 最小化窗口缩略图可能停留在旧静态帧：于舞台右上角叠加克制的液态玻璃状态胶囊提示
+            const QRectF badgeRect(stageRect.right() - 74.0, stageRect.top() + 10.0, 62.0, 22.0);
+            const QPainterPath badgePath = Util::continuousRoundedRectPath(badgeRect, 11.0);
+            painter.setPen(QPen(cachedIsDark ? QColor(255, 255, 255, 48) : QColor(0, 0, 0, 24), 1.0));
+            painter.setBrush(cachedIsDark ? QColor(20, 22, 28, 178) : QColor(250, 251, 254, 210));
+            painter.drawPath(badgePath);
+            painter.setPen(cachedIsDark ? QColor(245, 245, 248, 225) : QColor(32, 34, 38, 220));
+            QFont badgeFont = painter.font();
+            badgeFont.setPixelSize(11);
+            badgeFont.setWeight(QFont::Medium);
+            painter.setFont(badgeFont);
+            painter.drawText(badgeRect, Qt::AlignCenter, QStringLiteral("已最小化"));
+        }
+    }
+
+    // macOS 26 Liquid Glass 平滑滑动选中聚光透镜（位于透明列表下方，支持 95ms OutCubic 跨格连续滑移）
+    if (!lensCurrentRect.isEmpty()) {
+        const QRectF lensRect = lensCurrentRect.adjusted(1.5, 1.5, -1.5, -1.5);
+        const QPainterPath lensPath = Util::squirclePath(lensRect);
+
+        QLinearGradient fillGrad(lensRect.topLeft(), lensRect.bottomLeft());
+        fillGrad.setColorAt(0.0, Theme::selectionFillTop());
+        fillGrad.setColorAt(1.0, Theme::selectionFillBottom());
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(fillGrad);
+        painter.drawPath(lensPath);
+
+        const QColor innerHi = Theme::selectionInnerHighlight();
+        if (innerHi.alpha() > 0) {
+            const QRectF innerRect = lensRect.adjusted(1.0, 1.0, -1.0, -1.0);
+            const QPainterPath innerPath = Util::squirclePath(innerRect);
+            QLinearGradient highlightGrad(innerRect.topLeft(), QPointF(innerRect.left(), innerRect.top() + innerRect.height() * 0.42));
+            highlightGrad.setColorAt(0.0, innerHi);
+            highlightGrad.setColorAt(1.0, Qt::transparent);
+            painter.setPen(QPen(QBrush(highlightGrad), 1.2));
+            painter.setBrush(Qt::NoBrush);
+            painter.drawPath(innerPath);
+        }
+
+        const QColor strokeCol = Theme::selectionStroke();
+        if (strokeCol.alpha() > 0) {
+            painter.setPen(QPen(strokeCol, 1.0));
+            painter.setBrush(Qt::NoBrush);
+            painter.drawPath(lensPath);
         }
     }
 }
@@ -508,17 +665,28 @@ void Widget::notifyWindowDestroyed(HWND hwnd) {
 
     // 如果处于显示状态且拥有列表，实时剔除被关闭的窗口项
     if (this->isVisible() && lw) {
+        QSignalBlocker blocker(lw);
+        bool removed = false;
         for (int i = 0; i < lw->count(); ++i) {
             auto* item = lw->item(i);
             if (item && item->data(Qt::UserRole).value<WindowInfo>().hwnd == hwnd) {
                 delete lw->takeItem(i);
-                if (lw->count() == 0) {
-                    pinned = false;
-                    hide();
-                } else {
-                    relayoutGeometry();
-                }
+                removed = true;
                 break;
+            }
+        }
+        blocker.unblock();
+        if (removed) {
+            if (lw->count() == 0) {
+                pinned = false;
+                hide();
+            } else {
+                relayoutGeometry();
+                if (auto* cur = lw->currentItem()) {
+                    showLabelForItem(cur);
+                    updateSelectionLens(false);
+                    updateThumbnailForCurrentItem();
+                }
             }
         }
     }
@@ -554,7 +722,7 @@ QList<WindowInfo> Widget::prepareWindowList() {
         if (hwnd == this->hWnd()) continue; // skip self
         const auto path = pathMap.value(hwnd); // 路径已在枚举（过滤）时解析，不再重复查询
         if (path.isEmpty()) continue; // TODO 可能需要管理员权限
-        winList.append({Util::getWindowTitle(hwnd), classMap.value(hwnd), hwnd, path});
+        winList.append({Util::getWindowTitle(hwnd), classMap.value(hwnd), hwnd, path, static_cast<bool>(IsIconic(hwnd))});
     }
 
     // 按窗口自身最近活跃时间排序（最新在前；无记录者排后，保持枚举序）
@@ -576,10 +744,13 @@ void Widget::recomputeAdaptiveGrid(QScreen* screen, int count) {
     constexpr int CELL_DEFAULT = 80, ICON_DEFAULT = 64, ICON_MIN = 32, CELL_FLOOR = 32;
     const auto avail = screen->availableGeometry();
     const int availableW = qMax(CELL_FLOOR, avail.width() - ListWidgetMargin.left() - ListWidgetMargin.right() - 8);
+    const int maxStageWLimit = qMax(240, avail.width() - 64);
     const bool isIntegrated = (CFG.getThumbnailMode() == ThumbnailIntegrated);
 
     auto fitGrid = [&](double stageRatio) {
-        const int estStageH = isIntegrated ? qMax(280, qRound(avail.height() * stageRatio)) : 0;
+        const int rawStageH = isIntegrated ? qMax(200, qRound(avail.height() * stageRatio)) : 0;
+        const int maxStageHByWidth = isIntegrated ? qMax(180, qRound(maxStageWLimit / 1.78)) : 0;
+        const int estStageH = isIntegrated ? qMin(rawStageH, maxStageHByWidth) : 0;
         const int chromeH = ListWidgetMargin.top() + (isIntegrated ? 16 : 0) + estStageH + kCellLabelGap + 44;
         const int availableH = qMax(CELL_FLOOR, avail.height() - chromeH);
 
@@ -673,51 +844,55 @@ bool Widget::prepareListWidget() {
     };
 
     lw->setUpdatesEnabled(false); // 批量装配期间关闭视图重绘，消除多余布局计算与刷新开销
-    const int newCount = winList.size();
-    const int oldCount = lw->count();
+    {
+        QSignalBlocker blocker(lw);
+        const int newCount = winList.size();
+        const int oldCount = lw->count();
 
-    // 1. 缩减多余项
-    while (lw->count() > newCount) {
-        delete lw->takeItem(lw->count() - 1);
-    }
-
-    // 2. 复用并就地更新已有项（消除 blind clear 造成的频繁销毁与对象重分配）
-    for (int i = 0; i < qMin(oldCount, newCount); ++i) {
-        auto* item = lw->item(i);
-        const auto oldInfo = item->data(Qt::UserRole).value<WindowInfo>();
-        const auto& newInfo = winList.at(i);
-
-        const bool sameWindow = (oldInfo.hwnd == newInfo.hwnd);
-        const bool samePath = (oldInfo.exePath == newInfo.exePath);
-        const bool sameTitle = (oldInfo.title == newInfo.title);
-        const bool sameGrid = (item->sizeHint() == lw->gridSize());
-
-        if (sameWindow && samePath && sameTitle && sameGrid) {
-            // 完全一致，跳过图标生成与数据序列化
-            continue;
+        // 1. 缩减多余项
+        while (lw->count() > newCount) {
+            delete lw->takeItem(lw->count() - 1);
         }
 
-        if (sameWindow && samePath) {
-            // 窗口未变仅标题变动
+        // 2. 复用并就地更新已有项（消除 blind clear 造成的频繁销毁与对象重分配）
+        for (int i = 0; i < qMin(oldCount, newCount); ++i) {
+            auto* item = lw->item(i);
+            const auto oldInfo = item->data(Qt::UserRole).value<WindowInfo>();
+            const auto& newInfo = winList.at(i);
+
+            const bool sameWindow = (oldInfo.hwnd == newInfo.hwnd);
+            const bool samePath = (oldInfo.exePath == newInfo.exePath);
+            const bool sameTitle = (oldInfo.title == newInfo.title);
+            const bool sameMin = (oldInfo.isMinimized == newInfo.isMinimized);
+            const bool sameGrid = (item->sizeHint() == lw->gridSize());
+
+            if (sameWindow && samePath && sameTitle && sameMin && sameGrid) {
+                // 完全一致，跳过图标生成与数据序列化
+                continue;
+            }
+
+            if (sameWindow && samePath) {
+                // 窗口未变仅标题或最小化状态变动
+                item->setData(Qt::UserRole, QVariant::fromValue(newInfo));
+                if (!sameGrid)
+                    item->setSizeHint(lw->gridSize());
+                continue;
+            }
+
+            // 窗口发生变更：更新图标与数据
+            item->setIcon(resolveIcon(newInfo));
             item->setData(Qt::UserRole, QVariant::fromValue(newInfo));
-            if (!sameGrid)
-                item->setSizeHint(lw->gridSize());
-            continue;
+            item->setSizeHint(lw->gridSize());
         }
 
-        // 窗口发生变更：更新图标与数据
-        item->setIcon(resolveIcon(newInfo));
-        item->setData(Qt::UserRole, QVariant::fromValue(newInfo));
-        item->setSizeHint(lw->gridSize());
-    }
-
-    // 3. 追加新增项
-    for (int i = oldCount; i < newCount; ++i) {
-        const auto& newInfo = winList.at(i);
-        auto* item = new QListWidgetItem(resolveIcon(newInfo), {});
-        item->setData(Qt::UserRole, QVariant::fromValue(newInfo));
-        item->setSizeHint(lw->gridSize());
-        lw->addItem(item);
+        // 3. 追加新增项
+        for (int i = oldCount; i < newCount; ++i) {
+            const auto& newInfo = winList.at(i);
+            auto* item = new QListWidgetItem(resolveIcon(newInfo), {});
+            item->setData(Qt::UserRole, QVariant::fromValue(newInfo));
+            item->setSizeHint(lw->gridSize());
+            lw->addItem(item);
+        }
     }
     lw->setUpdatesEnabled(true);
     const qint64 tIcons = kTimingEnabled ? timing.restart() : 0;
@@ -798,8 +973,8 @@ void Widget::relayoutGeometry(QScreen* targetScreen) {
                 }
             }
             if (maxTitleW > 0) {
-                const int wantW = qMin(maxTitleW, kLabelTextCap) + 16;
-                const int maxW = screen->availableGeometry().width() - 64;
+                const int wantW = qMin(maxTitleW, kLabelTextCap) + 32; // 与 showLabelForItem 的 width()-32 严格对齐
+                const int maxW = qMax(240, screen->availableGeometry().width() - 64);
                 thisRect.setWidth(qMax(thisRect.width(), qMin(wantW, maxW)));
             }
         }
@@ -809,17 +984,20 @@ void Widget::relayoutGeometry(QScreen* targetScreen) {
         const bool isIntegrated = (thumbMode == ThumbnailIntegrated);
 
         const auto availGeo = screen->availableGeometry();
-        // 50% 巨幕响应式：高度随工作区可用高度 50% 动态计算（无硬编码像素上限，完美无损适配至 8K 超高清屏；多行折行时让渡至 38%）
+        // 50% 巨幕响应式：高度随工作区可用高度 50% 动态计算（竖屏/窄屏按 maxStageWLimit/1.78 钳制，绝不触发 qBound 崩溃或出屏）
         const int count = lw->count();
         const int rows = (itemsPerRow > 0 && count > 0) ? ((count + itemsPerRow - 1) / itemsPerRow) : 1;
         const double stageRatio = (rows > 1) ? 0.38 : 0.50;
-        const int dynamicStageH = isIntegrated ? qMax(280, qRound(availGeo.height() * stageRatio)) : 0;
+        const int maxStageWLimit = qMax(240, availGeo.width() - 64);
+        const int rawStageH = isIntegrated ? qMax(200, qRound(availGeo.height() * stageRatio)) : 0;
+        const int maxStageHByWidth = isIntegrated ? qMax(180, qRound(maxStageWLimit / 1.78)) : 0;
+        const int dynamicStageH = isIntegrated ? qMin(rawStageH, maxStageHByWidth) : 0;
         const int stageHeightWithGap = dynamicStageH > 0 ? (dynamicStageH + 16) : 0;
 
         if (isIntegrated) {
-            // 响应式宽幅基准：保证舞台即使在 16:9 甚至超宽屏下也有充足展开宽度
-            const int minStageW = qRound(dynamicStageH * 1.78);
-            const int minIntegratedW = minStageW + ListWidgetMargin.left() + ListWidgetMargin.right();
+            // 响应式宽幅基准：保证舞台在宽屏充足展开，在竖屏/窄屏严格贴合可用工作区
+            const int minStageW = qMin(qRound(dynamicStageH * 1.78), maxStageWLimit);
+            const int minIntegratedW = qMin(availGeo.width(), minStageW + ListWidgetMargin.left() + ListWidgetMargin.right());
             thisRect.setWidth(qMax(thisRect.width(), minIntegratedW));
         } else {
             if (stageThumbnail) {
@@ -827,6 +1005,9 @@ void Widget::relayoutGeometry(QScreen* targetScreen) {
                 stageThumbnail = nullptr;
             }
             stageRect = QRect();
+        }
+        if (thisRect.width() > availGeo.width()) {
+            thisRect.setWidth(availGeo.width());
         }
 
         // macOS 风格：垂直留白近似对称
@@ -836,7 +1017,7 @@ void Widget::relayoutGeometry(QScreen* targetScreen) {
             const int gapBelowText = ListWidgetMargin.top() + iconInset;
             constexpr int kBottomPadTrim = 6;
             const int bottomPad = qMax(0, gapBelowText - fm.descent() - kBottomPadTrim);
-            thisRect.setHeight(ListWidgetMargin.top() + stageHeightWithGap + lw->height() + kCellLabelGap + fm.height() + bottomPad);
+            thisRect.setHeight(qMin(availGeo.height(), ListWidgetMargin.top() + stageHeightWithGap + lw->height() + kCellLabelGap + fm.height() + bottomPad));
         }
 
         // macOS 风格黄金视觉中心：基准以剔除任务栏后的可用工作区为准，
@@ -857,10 +1038,11 @@ void Widget::relayoutGeometry(QScreen* targetScreen) {
             thisRect.moveBottom(availGeo.bottom());
 
         this->setGeometry(thisRect);
+        applyWindowContinuousRegion(hWnd(), QRectF(rect()), 24.0, devicePixelRatioF(), cachedTransparent);
 
         if (isIntegrated) {
-            const int minStageW = qRound(dynamicStageH * 1.78);
-            const int maxStageW = qMin(availGeo.width() - 64, qRound(dynamicStageH * 2.4));
+            const int maxStageW = qBound(240, qMin(availGeo.width() - 64, qRound(dynamicStageH * 2.4)), qMax(240, this->width() - 48));
+            const int minStageW = qMin(qRound(dynamicStageH * 1.78), maxStageW);
             const int actualStageW = qBound(minStageW, this->width() - 48, maxStageW);
             const int stageX = (this->width() - actualStageW) / 2;
             stageRect = QRect(stageX, ListWidgetMargin.top(), actualStageW, dynamicStageH);
@@ -873,6 +1055,7 @@ void Widget::relayoutGeometry(QScreen* targetScreen) {
 
         if (auto* cur = lw->currentItem()) {
             showLabelForItem(cur);
+            updateSelectionLens(false);
             if (this->isVisible())
                 updateThumbnailForCurrentItem();
         }
@@ -932,7 +1115,10 @@ void Widget::closeWindowItem(QListWidgetItem* item) {
         qInfo() << "Middle-click close ->" << info;
         PostMessage(info.hwnd, WM_CLOSE, 0, 0); // 优雅关闭请求：应用可正常弹保存确认；对更高权限窗口可能被系统拦截
     }
-    delete lw->takeItem(lw->row(item)); // 立即移出图标（若移除的是当前项，Qt 自动改选并触发 currentItemChanged → 描述自动更新）
+    {
+        QSignalBlocker blocker(lw);
+        delete lw->takeItem(lw->row(item)); // 立即移出图标
+    }
     if (lw->count() == 0) { // 已无可切换窗口：整体收起
         pinned = false;
         hide();
@@ -940,6 +1126,11 @@ void Widget::closeWindowItem(QListWidgetItem* item) {
     }
     // 实时重新排版并居中，保持对称外观，消除右侧空缺
     relayoutGeometry();
+    if (auto* cur = lw->currentItem()) {
+        showLabelForItem(cur);
+        updateSelectionLens(false);
+        updateThumbnailForCurrentItem();
+    }
 }
 
 /// 按 HWND 关闭指定窗口条目（悬浮卡片中键关闭精准匹配）
@@ -1190,7 +1381,6 @@ void Widget::rotateTaskbarWindowInGroup(const QString& exePath, bool forward, in
                 if (Util::isTaskbarWindow(Util::topWindowFromPoint(Util::getCursorPos()))) {
                     mouseEvent(MOUSEEVENTF_LEFTDOWN);
                     mouseEvent(MOUSEEVENTF_LEFTUP);
-                    qApp->processEvents();
                     qDebug() << "(Taskbar)Switch by click";
                 } else {
                     qDebug() << "(Taskbar)Switch skipped: cursor no longer on taskbar";
@@ -1205,36 +1395,42 @@ void Widget::rotateTaskbarWindowInGroup(const QString& exePath, bool forward, in
             if (HWND thumbnail = Util::getCurrentTaskListThumbnailWnd(); IsWindowVisible(thumbnail)) {
                 qDebug() << "(Taskbar)#Press LButton";
                 mouseEvent(MOUSEEVENTF_LEFTDOWN);
+                taskbarLeftHeld = true;
                 // 由于本程序hook了mouse，所以必须处理全局鼠标事件（in事件循环）
                 QTimer::singleShot(20, this, [hwnd]() {
-                    Util::switchToWindow(hwnd, true); // TODO thumbnail隐藏之前 不要switch，并且block滚轮 防止闪烁卡顿
+                    if (IsWindow(hwnd))
+                        Util::switchToWindow(hwnd, true);
                 });
-            } else
-                Util::switchToWindow(hwnd, true);
 
-            if (!taskbarReleaseTimer) {
-                taskbarReleaseTimer = new QTimer(this);
-                taskbarReleaseTimer->setSingleShot(true);
-                // 缩短至 35ms（原 200ms），即时释放左键按压，杜绝光标移动时触发系统全局文件/窗口拖拽
-                taskbarReleaseTimer->setInterval(35);
-                taskbarReleaseTimer->callOnTimeout(this, [this]() {
-                    mouseEvent(MOUSEEVENTF_LEFTUP);
-                    qDebug() << "(Taskbar)#Release LButton";
-
-                    // 鼠标点击thumbnail之后，其获取焦点，此时若焦点在其窗口组成员中，thumbnail就不会隐藏，这是Windows机制
-                    // 只能通过将焦点转移到Taskbar使其隐藏
-                    // 直接 HIDE thumbnail 不太行，会导致之后restore窗口时 thumbnail刷新 + 窗口闪烁，闪瞎了
-                    QTimer::singleShot(100, this, []() {
-                        // 等待thumbnail显示
-                        if (HWND thumbnail = Util::getCurrentTaskListThumbnailWnd(); IsWindowVisible(thumbnail)) {
-                            if (HWND taskbar = FindWindow(L"Shell_TrayWnd", nullptr))
-                                Util::switchToWindow(taskbar, true);
+                if (!taskbarReleaseTimer) {
+                    taskbarReleaseTimer = new QTimer(this);
+                    taskbarReleaseTimer->setSingleShot(true);
+                    // 缩短至 35ms（原 200ms），即时释放左键按压，杜绝光标移动时触发系统全局文件/窗口拖拽
+                    taskbarReleaseTimer->setInterval(35);
+                    taskbarReleaseTimer->callOnTimeout(this, [this]() {
+                        if (taskbarLeftHeld) {
+                            taskbarLeftHeld = false;
+                            mouseEvent(MOUSEEVENTF_LEFTUP);
+                            qDebug() << "(Taskbar)#Release LButton";
                         }
+
+                        // 鼠标点击thumbnail之后，其获取焦点，此时若焦点在其窗口组成员中，thumbnail就不会隐藏，这是Windows机制
+                        // 只能通过将焦点转移到Taskbar使其隐藏
+                        // 直接 HIDE thumbnail 不太行，会导致之后restore窗口时 thumbnail刷新 + 窗口闪烁，闪瞎了
+                        QTimer::singleShot(100, this, []() {
+                            // 等待thumbnail显示
+                            if (HWND thumbnail = Util::getCurrentTaskListThumbnailWnd(); IsWindowVisible(thumbnail)) {
+                                if (HWND taskbar = FindWindow(L"Shell_TrayWnd", nullptr))
+                                    Util::switchToWindow(taskbar, true);
+                            }
+                        });
                     });
-                });
+                }
+                taskbarReleaseTimer->stop();
+                taskbarReleaseTimer->start();
+            } else {
+                Util::switchToWindow(hwnd, true);
             }
-            taskbarReleaseTimer->stop();
-            taskbarReleaseTimer->start();
         }
         qDebug() << "(Taskbar)Switch to" << hwnd << Util::getWindowTitle(hwnd) << Util::getClassName(hwnd);
     } else {
@@ -1274,16 +1470,36 @@ HWND Widget::rotateWindowInGroup(const QList<HWND>& windows, HWND current, bool 
 HWND Widget::rotateNormalWindowInGroup(const QList<HWND>& windows, HWND current, bool forward) {
     if (windows.isEmpty()) return nullptr; // 空列表守卫
     if (current && !IsWindow(current)) current = nullptr; // 死句柄防御：IsIconic 对死句柄返回值未定义
-    for (int i = 0; IsIconic(current) && i < windows.size(); i++) // skip minimized
-        current = rotateWindowInGroup(windows, current, forward);
-    return IsIconic(current) ? nullptr : current;
+    for (int i = 0; i < windows.size() && (!current || !IsWindow(current) || IsIconic(current)); ++i) {
+        current = current ? rotateWindowInGroup(windows, current, forward) : windows.first();
+    }
+    return (current && IsWindow(current) && !IsIconic(current)) ? current : nullptr;
 }
 
 void Widget::clearGroupWindowOrder() {
     groupWindowOrder.clear();
 }
 
-void Widget::updateThumbnailForCurrentItem() {
+void Widget::scheduleStageNudge(HWND hwnd) {
+    if (!hwnd || !IsWindow(hwnd)) return;
+    Util::nudgeWindowRendering(hwnd);
+    if (stageNudgeTimer) {
+        stageNudgeStep = 0;
+        stageNudgeTimer->start(50);
+    }
+}
+
+void Widget::updateThumbnailForCurrentItem(bool coalesceHover) {
+    if (!isVisible()) return;
+    if (coalesceHover && thumbCoalesceTimer) {
+        thumbCoalesceTimer->start();
+        return;
+    }
+    if (thumbCoalesceTimer) thumbCoalesceTimer->stop();
+    updateThumbnailForCurrentItemNow();
+}
+
+void Widget::updateThumbnailForCurrentItemNow() {
     // 仅在实际可见时注册与投射 DWM 缩略图，避免 prepareListWidget() 预选中阶段提前弹出悬浮卡片或重复 DWM IPC
     if (!isVisible()) return;
     const auto mode = CFG.getThumbnailMode();
@@ -1307,10 +1523,12 @@ void Widget::updateThumbnailForCurrentItem() {
 
 
     if (mode == ThumbnailPopup) {
+        if (stageNudgeTimer) stageNudgeTimer->stop();
         if (stageThumbnail) {
             DwmUnregisterThumbnail(stageThumbnail);
             stageThumbnail = nullptr;
         }
+        stageTargetHwnd = nullptr;
         if (!popupWidget) {
             popupWidget = new ThumbnailPopupWidget(nullptr);
             connect(popupWidget, &ThumbnailPopupWidget::windowActivated, this, [this](HWND hwnd) {
@@ -1337,6 +1555,7 @@ void Widget::updateThumbnailForCurrentItem() {
             popupWidget->hidePopup();
         }
         if (stageTargetHwnd != info.hwnd || !stageThumbnail) {
+            if (stageNudgeTimer) stageNudgeTimer->stop();
             if (stageThumbnail) {
                 DwmUnregisterThumbnail(stageThumbnail);
                 stageThumbnail = nullptr;
@@ -1349,20 +1568,7 @@ void Widget::updateThumbnailForCurrentItem() {
                 if (kTimingEnabled)
                     qInfo().nospace() << "[timing] DwmRegisterThumbnail " << dwmTimer.elapsed() << "ms hr=" << Qt::hex << hr;
                 qInfo() << "Stage DwmRegisterThumbnail:" << Qt::hex << hr << "dest:" << hWnd() << "src:" << stageTargetHwnd;
-                Util::nudgeWindowRendering(stageTargetHwnd);
-                // 50ms 与 120ms 两次微脉冲刷新：等待后台 Chromium 收到 un-occluded 信号并完成首帧解码输出
-                QTimer::singleShot(50, this, [this, hwnd = stageTargetHwnd] {
-                    if (stageTargetHwnd == hwnd && stageThumbnail) {
-                        Util::nudgeWindowRendering(hwnd);
-                        updateStageThumbnailProperties();
-                    }
-                });
-                QTimer::singleShot(120, this, [this, hwnd = stageTargetHwnd] {
-                    if (stageTargetHwnd == hwnd && stageThumbnail) {
-                        Util::nudgeWindowRendering(hwnd);
-                        updateStageThumbnailProperties();
-                    }
-                });
+                scheduleStageNudge(stageTargetHwnd);
             }
         }
         if (stageThumbnail) {
@@ -1384,10 +1590,14 @@ void Widget::updateStageThumbnailProperties() {
         }
     }
 
-    QRect contentRect = stageRect.adjusted(8, 8, -8, -8);
+    const RECT rcSource = Util::computeThumbnailSourceRect(stageTargetHwnd, srcSize);
+    const LONG srcW = rcSource.right - rcSource.left;
+    const LONG srcH = rcSource.bottom - rcSource.top;
+
+    QRect contentRect = stageRect.adjusted(10, 10, -10, -10);
     QRect fitRect = contentRect;
-    if (srcSize.cx > 0 && srcSize.cy > 0) {
-        double aspect = static_cast<double>(srcSize.cx) / static_cast<double>(srcSize.cy);
+    if (srcW > 0 && srcH > 0) {
+        double aspect = static_cast<double>(srcW) / static_cast<double>(srcH);
         int targetW = contentRect.width();
         int targetH = qRound(targetW / aspect);
         if (targetH > contentRect.height()) {
@@ -1403,8 +1613,8 @@ void Widget::updateStageThumbnailProperties() {
     RECT rcDest;
     rcDest.left   = qRound(fitRect.left() * dpr);
     rcDest.top    = qRound(fitRect.top() * dpr);
-    rcDest.right  = qRound(fitRect.right() * dpr);
-    rcDest.bottom = qRound(fitRect.bottom() * dpr);
+    rcDest.right  = qRound((fitRect.left() + fitRect.width()) * dpr);
+    rcDest.bottom = qRound((fitRect.top() + fitRect.height()) * dpr);
 
     if (rcDest.right <= rcDest.left || rcDest.bottom <= rcDest.top) return;
 
@@ -1413,15 +1623,17 @@ void Widget::updateStageThumbnailProperties() {
     props.rcDestination = rcDest;
     props.opacity = 255;
     props.fVisible = TRUE;
-    if (srcSize.cx > 0 && srcSize.cy > 0) {
+    if (srcW > 0 && srcH > 0) {
         props.dwFlags |= DWM_TNP_RECTSOURCE;
-        props.rcSource = RECT{0, 0, srcSize.cx, srcSize.cy};
+        props.rcSource = rcSource;
     }
 
     DwmUpdateThumbnailProperties(stageThumbnail, &props);
 }
 
 void Widget::hideThumbnails() {
+    if (stageNudgeTimer) stageNudgeTimer->stop();
+    if (thumbCoalesceTimer) thumbCoalesceTimer->stop();
     if (popupWidget) popupWidget->hidePopup();
     if (stageThumbnail) {
         DwmUnregisterThumbnail(stageThumbnail);

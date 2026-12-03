@@ -7,6 +7,7 @@
 #include <QLinearGradient>
 #include <QMouseEvent>
 #include <QEnterEvent>
+#include <QKeyEvent>
 #include <QVariantAnimation>
 #include <QEasingCurve>
 #include <QStringList>
@@ -112,6 +113,7 @@ public:
     explicit MacToggleSwitch(QWidget* parent = nullptr) : QWidget(parent) {
         setFixedSize(44, 24);
         setCursor(Qt::PointingHandCursor);
+        setFocusPolicy(Qt::StrongFocus);
 
         m_anim = new QVariantAnimation(this);
         m_anim->setDuration(180);
@@ -147,6 +149,15 @@ signals:
     void toggled(bool checked);
 
 protected:
+    void keyPressEvent(QKeyEvent* e) override {
+        if (e->key() == Qt::Key_Space || e->key() == Qt::Key_Return || e->key() == Qt::Key_Enter) {
+            setChecked(!m_checked, true);
+            e->accept();
+            return;
+        }
+        QWidget::keyPressEvent(e);
+    }
+
     void enterEvent(QEnterEvent*) override { m_hovered = true; update(); }
     void leaveEvent(QEvent*) override { m_hovered = false; m_pressed = false; update(); }
 
@@ -237,6 +248,7 @@ public:
         : QWidget(parent), m_items(items) {
         setFixedHeight(32);
         setCursor(Qt::PointingHandCursor);
+        setFocusPolicy(Qt::StrongFocus);
         setMouseTracking(true); // 启用悬停追踪，驱动悬停分段玻璃微光反馈
 
         m_anim = new QVariantAnimation(this);
@@ -275,18 +287,35 @@ signals:
     void currentIndexChanged(int index);
 
 protected:
+    void keyPressEvent(QKeyEvent* e) override {
+        if (!m_items.isEmpty()) {
+            if (e->key() == Qt::Key_Left) {
+                setCurrentIndex(qMax(0, m_currentIndex - 1), true);
+                e->accept();
+                return;
+            } else if (e->key() == Qt::Key_Right) {
+                setCurrentIndex(qMin(m_items.size() - 1, m_currentIndex + 1), true);
+                e->accept();
+                return;
+            }
+        }
+        QWidget::keyPressEvent(e);
+    }
+
     void mousePressEvent(QMouseEvent* e) override {
         if (e->button() == Qt::LeftButton && !m_items.isEmpty()) {
-            const qreal segWidth = qreal(width()) / m_items.size();
-            const int clickedIndex = qBound(0, int(e->position().x() / segWidth), m_items.size() - 1);
+            constexpr qreal pad = 2.5;
+            const qreal segWidth = qMax<qreal>(1.0, qreal(width() - pad * 2.0) / m_items.size());
+            const int clickedIndex = qBound(0, int((e->position().x() - pad) / segWidth), m_items.size() - 1);
             setCurrentIndex(clickedIndex, true);
         }
     }
 
     void mouseMoveEvent(QMouseEvent* e) override {
         if (!m_items.isEmpty()) {
-            const qreal segWidth = qreal(width()) / m_items.size();
-            const int hover = qBound(0, int(e->position().x() / segWidth), m_items.size() - 1);
+            constexpr qreal pad = 2.5;
+            const qreal segWidth = qMax<qreal>(1.0, qreal(width() - pad * 2.0) / m_items.size());
+            const int hover = qBound(0, int((e->position().x() - pad) / segWidth), m_items.size() - 1);
             if (m_hoverIndex != hover) {
                 m_hoverIndex = hover;
                 update();
@@ -363,10 +392,9 @@ protected:
         p.setPen(QPen(QBrush(pillRim), 1.0));
         p.drawPath(pillPath);
 
-        // 4. 各段标签文字
+        // 4. 各段标签文字（沿用应用字体族，12px 保障 100% DPI 下汉字清晰不发虚）
         QFont font = p.font();
-        font.setFamily(QStringLiteral("Microsoft YaHei UI"));
-        font.setPixelSize(11);
+        font.setPixelSize(12);
 
         for (int i = 0; i < count; ++i) {
             const QRectF itemRect(pad + i * segWidth, 0, segWidth, height());

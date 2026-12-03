@@ -24,6 +24,7 @@
 #include "utils/MacToast.h"
 #include "utils/Theme.h"
 #include "utils/setWindowBlur.h"
+#include "utils/KeyboardHooker.h"
 #include "utils/Util.h"
 
 /// 状态呼吸圆点：抗锯齿矢量圆点绘制，带外圈半透明柔和氛围光晕，默认 Apple Traffic Green (#34C759)
@@ -93,15 +94,12 @@ public:
         line1->setContentsMargins(0, 0, 0, 0);
         line1->setSpacing(6);
 
-        auto* iconLabel = new QLabel(card);
+        iconLabel = new QLabel(card);
         iconLabel->setObjectName("menuHeaderIcon");
-        const qreal dpr = devicePixelRatioF();
-        QPixmap iconPm = QIcon(":/img/icon.ico").pixmap(QSize(qRound(16 * dpr), qRound(16 * dpr)));
-        iconPm.setDevicePixelRatio(dpr);
-        iconLabel->setPixmap(iconPm);
         iconLabel->setFixedSize(16, 16);
         iconLabel->setStyleSheet("background: transparent;");
         iconLabel->setAttribute(Qt::WA_TransparentForMouseEvents);
+        refreshIcon();
         line1->addWidget(iconLabel, 0, Qt::AlignVCenter);
 
         auto* titleLabel = new QLabel(QStringLiteral("SwitchTask"), card);
@@ -128,7 +126,15 @@ public:
         cardLayout->addLayout(line2);
 
         rootLayout->addWidget(card);
-        setFixedHeight(50);
+        setMinimumHeight(50);
+    }
+
+    void refreshIcon() {
+        if (!iconLabel) return;
+        const qreal dpr = devicePixelRatioF();
+        QPixmap iconPm = QIcon(":/img/icon.ico").pixmap(QSize(qRound(16 * dpr), qRound(16 * dpr)));
+        iconPm.setDevicePixelRatio(dpr);
+        iconLabel->setPixmap(iconPm);
     }
 
     void updateStatus(const QString& text, const QColor& dotColor = QColor(0x34, 0xC7, 0x59)) {
@@ -137,7 +143,7 @@ public:
     }
 
     QSize sizeHint() const override {
-        return QSize(168, 50);
+        return QSize(168, qMax(50, QWidget::sizeHint().height()));
     }
 
 protected:
@@ -174,6 +180,7 @@ private:
     }
 
     QFrame* card = nullptr;
+    QLabel* iconLabel = nullptr;
     StatusDot* statusDot = nullptr;
     QLabel* statusLabel = nullptr;
 };
@@ -317,17 +324,30 @@ void SystemTray::setMenu(QWidget* parent) {
     // 毛玻璃与圆角在【每次弹出时】应用到当时的 HWND：QMenu::popup 会先按目标屏幕创建窗口，
     // 若构造期提前 winId()，原生窗口会被钉在启动屏幕的 DPI 上（多屏混合缩放场景）；重放幂等
     connect(menu, &QMenu::aboutToShow, menu, [this] {
+        Theme::refreshSystemVisualSettings();
+        const bool transparent = Theme::isTransparencyEnabled();
         HWND hwnd = reinterpret_cast<HWND>(menu->winId());
-        setWindowBlur(hwnd);
+        setWindowBlur(hwnd, transparent);
         Util::setWindowRoundCorner(hwnd);
+        applyWindowContinuousRegion(hwnd, QRectF(menu->rect()), 12.0, menu->devicePixelRatioF(), transparent);
         if (headerWidget) {
-            headerWidget->updateStatus(QStringLiteral("运行中 · 快捷切换就绪"));
+            headerWidget->refreshIcon();
+            if (!KeyboardHooker::isInstalled()) {
+                headerWidget->updateStatus(QStringLiteral("键盘钩子未就绪"), QColor(0xFF, 0x95, 0x00));
+            } else if (updateReminderPending) {
+                headerWidget->updateStatus(QStringLiteral("发现新版本 · 点击更新"), QColor(0xFF, 0x95, 0x00));
+            } else {
+                headerWidget->updateStatus(QStringLiteral("运行中 · 快捷切换就绪"), QColor(0x34, 0xC7, 0x59));
+            }
         }
     });
     connect(menu_monitor, &QMenu::aboutToShow, menu_monitor, [this] {
+        Theme::refreshSystemVisualSettings();
+        const bool transparent = Theme::isTransparencyEnabled();
         HWND hwnd = reinterpret_cast<HWND>(menu_monitor->winId());
-        setWindowBlur(hwnd);
+        setWindowBlur(hwnd, transparent);
         Util::setWindowRoundCorner(hwnd);
+        applyWindowContinuousRegion(hwnd, QRectF(menu_monitor->rect()), 12.0, menu_monitor->devicePixelRatioF(), transparent);
     });
 
     // 主题刷新：系统深浅色切换 / 配置修改后即时重新着色

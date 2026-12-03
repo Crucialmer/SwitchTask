@@ -8,8 +8,8 @@
 #include <QDebug>
 #include <QDateTime>
 #include <QMessageBox>
-#include <QProcess>
-#include <QThread>
+#include <QProcessEnvironment>
+#include <Windows.h>
 #include <shlobj_core.h>
 
 // 纯绿色/非管理员模式：始终使用当前用户注册表 Run 键，不依赖计划任务或管理员权限
@@ -35,14 +35,17 @@ public:
     static void off() {
         off_reg();
         clearStartupDisabled();
-        // 后台异步静默清理可能残留的旧版计划任务（避免同步阻塞 GUI 线程导致开关动画卡顿，零控制台闪窗）
+        // 使用 CREATE_NO_WINDOW 脱管清理可能残留的旧版计划任务（零卡顿、零闪窗、无退出期 QThread 竞态）
         const QString sysRoot = QProcessEnvironment::systemEnvironment().value("SystemRoot", "C:\\Windows");
         const QString schtasksExe = sysRoot + "\\System32\\schtasks.exe";
-        auto* worker = QThread::create([schtasksExe] {
-            QProcess::execute(schtasksExe, {"/delete", "/tn", SCHTASK_NAME, "/f"});
-        });
-        QObject::connect(worker, &QThread::finished, worker, &QThread::deleteLater);
-        worker->start();
+        std::wstring cmd = L"\"" + schtasksExe.toStdWString() + L"\" /delete /tn \"" + QString(SCHTASK_NAME).toStdWString() + L"\" /f";
+        STARTUPINFOW si{};
+        si.cb = sizeof(si);
+        PROCESS_INFORMATION pi{};
+        if (CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
+            CloseHandle(pi.hProcess);
+            CloseHandle(pi.hThread);
+        }
     }
 
     static void toggle() {

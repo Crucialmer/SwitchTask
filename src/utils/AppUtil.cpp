@@ -14,6 +14,8 @@
 #include <atlbase.h>
 #include <QFileInfo>
 #include <QThread>
+#include <QPointer>
+#include <QCoreApplication>
 #include <QMutex>
 #include <atomic>
 
@@ -140,15 +142,16 @@ namespace AppUtil {
         PACKAGE_VERSION versionA, versionB;
         UINT32 lengthA = 0, lengthB = 0;
 
-        // Get appropriate length
-        if (SUCCEEDED(PackageIdFromFullName(a, PACKAGE_INFORMATION_BASIC, &lengthA, nullptr)) &&
-            SUCCEEDED(PackageIdFromFullName(b, PACKAGE_INFORMATION_BASIC, &lengthB, nullptr))) {
+        // PackageIdFromFullName 返回 Win32 LONG 错误码（非 HRESULT），必须显式校验 ERROR_INSUFFICIENT_BUFFER / ERROR_SUCCESS
+        if (PackageIdFromFullName(a, PACKAGE_INFORMATION_BASIC, &lengthA, nullptr) == ERROR_INSUFFICIENT_BUFFER &&
+            PackageIdFromFullName(b, PACKAGE_INFORMATION_BASIC, &lengthB, nullptr) == ERROR_INSUFFICIENT_BUFFER &&
+            lengthA >= sizeof(PACKAGE_ID) && lengthB >= sizeof(PACKAGE_ID)) {
             std::vector<BYTE> bufferA(lengthA), bufferB(lengthB);
             auto* idA = reinterpret_cast<PACKAGE_ID*>(bufferA.data());
             auto* idB = reinterpret_cast<PACKAGE_ID*>(bufferB.data());
 
-            if (SUCCEEDED(PackageIdFromFullName(a, PACKAGE_INFORMATION_BASIC, &lengthA, bufferA.data())) &&
-                SUCCEEDED(PackageIdFromFullName(b, PACKAGE_INFORMATION_BASIC, &lengthB, bufferB.data()))) {
+            if (PackageIdFromFullName(a, PACKAGE_INFORMATION_BASIC, &lengthA, bufferA.data()) == ERROR_SUCCESS &&
+                PackageIdFromFullName(b, PACKAGE_INFORMATION_BASIC, &lengthB, bufferB.data()) == ERROR_SUCCESS) {
                 versionA = idA->version;
                 versionB = idB->version;
 
@@ -328,6 +331,8 @@ namespace AppUtil {
         QHash<QString, QString> desc2Path; // description
         bool isReady = false;
         std::atomic_bool isBuilding{false};
+        std::atomic_bool hookRegistered{false};
+        QPointer<QThread> workerThread;
     };
     // 泄漏式堆单例（进程退出不析构）：与 Util::PrefetchState 同一纪律，彻底消除早退时后台线程与静态析构的竞态崩溃
     StartAppCache& startAppCache() {
@@ -340,6 +345,14 @@ namespace AppUtil {
         bool expected = false;
         if (!cache.isBuilding.compare_exchange_strong(expected, true))
             return; // 已触发预取或已在进行中
+
+        if (QCoreApplication::instance() && !cache.hookRegistered.exchange(true)) {
+            QObject::connect(QCoreApplication::instance(), &QCoreApplication::aboutToQuit, QCoreApplication::instance(), [] {
+                if (auto* t = startAppCache().workerThread.data()) {
+                    t->wait(2000);
+                }
+            });
+        }
 
         auto* thread = QThread::create([] {
             const HRESULT hr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
@@ -358,6 +371,11 @@ namespace AppUtil {
                 CoUninitialize();
             qDebug() << "Async StartApps prefetch completed:" << list.size() << "items";
         });
+        if (!thread) {
+            cache.isBuilding.store(false);
+            return;
+        }
+        cache.workerThread = thread;
         QObject::connect(thread, &QThread::finished, thread, &QThread::deleteLater);
         thread->start();
     }

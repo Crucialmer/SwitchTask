@@ -12,7 +12,7 @@ class TaskbarWheelHooker : public QObject {
 public:
     TaskbarWheelHooker();
     ~TaskbarWheelHooker() override;
-    inline static TaskbarWheelHooker* instance = nullptr;
+    inline static std::atomic<TaskbarWheelHooker*> instance{nullptr};
 
 signals:
     /// 钩子专属线程发出（仅缓存事件，不含耗时逻辑），由本对象以 QueuedConnection 转入 GUI 线程

@@ -4,6 +4,7 @@
 #include <QStringView>
 #include <atomic>
 #include <future>
+#include <memory>
 #include "utils/uiautomation.h"
 #include "utils/AppUtil.h"
 #include "utils/Util.h"
@@ -73,9 +74,9 @@ LRESULT CALLBACK mouseProc(int nCode, WPARAM wParam, LPARAM lParam) {
                     if (g_pendingWheel.load(std::memory_order_relaxed) >= 1)
                         return CallNextHookEx(nullptr, nCode, wParam, lParam);
                     // 仅记录事件，QueuedConnection 交给 GUI 线程处理（instance 生命周期与进程一致，判空兜底）
-                    if (TaskbarWheelHooker::instance) {
+                    if (auto* hooker = TaskbarWheelHooker::instance.load(std::memory_order_acquire)) {
                         g_pendingWheel.fetch_add(1, std::memory_order_relaxed);
-                        emit TaskbarWheelHooker::instance->rawWheelEvent(delta > 0, topLevelHwnd);
+                        emit hooker->rawWheelEvent(delta > 0, topLevelHwnd);
                     }
                 }
             }
@@ -117,8 +118,13 @@ void TaskbarWheelHooker::processWheelEvent(bool isUp, HWND topLevelHwnd) {
         int windows = 0;
         const auto Dash = QStringLiteral(" - ");
         if (auto dashIdx = name.lastIndexOf(Dash); dashIdx != -1) { // "Clash for Windows - 1 个运行窗口"
-            // 零堆内存分配极速解析数字
-            windows = QStringView(name).sliced(dashIdx + Dash.size()).toInt();
+            // 零堆内存分配极速解析前导数字（trimmed 跳过前导空格，遇到非数字即止）
+            const auto suffix = QStringView(name).sliced(dashIdx + Dash.size()).trimmed();
+            qsizetype numLen = 0;
+            while (numLen < suffix.size() && suffix.at(numLen).isDigit())
+                ++numLen;
+            if (numLen > 0)
+                windows = suffix.left(numLen).toInt();
             name.truncate(dashIdx);
         }
         auto exePath = AppUtil::getExePathFromAppIdOrName(appid, name);
@@ -127,22 +133,33 @@ void TaskbarWheelHooker::processWheelEvent(bool isUp, HWND topLevelHwnd) {
 }
 
 TaskbarWheelHooker::TaskbarWheelHooker() {
-    if (instance) {
+    if (instance.load(std::memory_order_acquire)) {
         qCritical() << "Only one TaskbarWheelHooker can be installed!";
         return;
     }
-    instance = this;
+    instance.store(this, std::memory_order_release);
     AppUtil::prefetchStartAppsAsync(); // 异步后台预热外壳开始菜单映射，消除主线程冷启动阻塞
 
     // 原生钩子线程的 rawWheelEvent → GUI 线程的 processWheelEvent（跨线程必须 QueuedConnection）
     connect(this, &TaskbarWheelHooker::rawWheelEvent, this, &TaskbarWheelHooker::processWheelEvent,
             Qt::QueuedConnection);
 
-    // 在专属消息线程中安装低级鼠标钩子：确保鼠标全局事件完全与 GUI 线程解耦
-    std::promise<bool> installedPromise;
-    auto installedFuture = installedPromise.get_future();
+    // 任务栏空闲超时：滚动停止 800ms 后发出 leaveTaskbar 信号，清理同组窗口顺序（须在钩子线程启动前连接）
+    auto* idleTimer = new QTimer(this);
+    idleTimer->setSingleShot(true);
+    idleTimer->setInterval(800);
+    connect(idleTimer, &QTimer::timeout, this, [this]() {
+        emit leaveTaskbar();
+    });
+    connect(this, &TaskbarWheelHooker::rawWheelEvent, idleTimer, [idleTimer]() {
+        idleTimer->start();
+    });
 
-    m_thread = std::thread([this, &installedPromise]() {
+    // 在专属消息线程中安装低级鼠标钩子：确保鼠标全局事件完全与 GUI 线程解耦
+    auto installedPromise = std::make_shared<std::promise<bool>>();
+    auto installedFuture = installedPromise->get_future();
+
+    m_thread = std::thread([this, installedPromise]() {
         MSG msg;
         PeekMessageW(&msg, nullptr, WM_USER, WM_USER, PM_NOREMOVE);
         m_threadId.store(GetCurrentThreadId(), std::memory_order_release);
@@ -151,11 +168,11 @@ TaskbarWheelHooker::TaskbarWheelHooker() {
 
         HHOOK h_mouse = SetWindowsHookExW(WH_MOUSE_LL, (HOOKPROC) mouseProc, GetModuleHandleW(nullptr), 0);
         if (!h_mouse) {
-            installedPromise.set_value(false);
+            installedPromise->set_value(false);
             return;
         }
 
-        installedPromise.set_value(true);
+        installedPromise->set_value(true);
 
         while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
             TranslateMessage(&msg);
@@ -170,27 +187,16 @@ TaskbarWheelHooker::TaskbarWheelHooker() {
     } else {
         qCritical() << "Failed to install taskbar mouse hook in dedicated thread!";
     }
-
-    // 任务栏空闲超时：滚动停止 800ms 后发出 leaveTaskbar 信号，清理同组窗口顺序
-    auto* idleTimer = new QTimer(this);
-    idleTimer->setSingleShot(true);
-    idleTimer->setInterval(800);
-    connect(idleTimer, &QTimer::timeout, this, [this]() {
-        emit leaveTaskbar();
-    });
-    connect(this, &TaskbarWheelHooker::rawWheelEvent, idleTimer, [idleTimer]() {
-        idleTimer->start();
-    });
 }
 
 TaskbarWheelHooker::~TaskbarWheelHooker() {
+    TaskbarWheelHooker::instance.store(nullptr, std::memory_order_release);
     if (const DWORD tid = m_threadId.load(std::memory_order_acquire); tid != 0) {
         PostThreadMessageW(tid, WM_QUIT, 0, 0);
         if (m_thread.joinable()) {
             m_thread.join();
         }
     }
-    TaskbarWheelHooker::instance = nullptr;
     UIAutomation::cleanup();
     qDebug() << "MouseHooker uninstalled";
 }

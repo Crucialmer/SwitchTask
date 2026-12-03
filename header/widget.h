@@ -8,6 +8,7 @@
 #include <QDebug>
 #include <QDateTime>
 #include <QColor>
+#include <QRectF>
 #include <QTimer>
 #include "utils/ConfigManager.h"
 
@@ -16,6 +17,7 @@ struct WindowInfo {
     QString className;
     HWND hwnd = nullptr;
     QString exePath; // 所属进程路径（图标回退/标签兜底用）
+    bool isMinimized = false;
 };
 
 // C++17 inline: 防止重定义
@@ -42,10 +44,13 @@ class Widget : public QWidget {
     Q_OBJECT
 
 protected:
+    bool event(QEvent* event) override;
     void keyPressEvent(QKeyEvent* event) override;
     void keyReleaseEvent(QKeyEvent* event) override;
     void paintEvent(QPaintEvent* event) override;
+    void showEvent(QShowEvent* event) override;
     void hideEvent(QHideEvent* event) override;
+    void resizeEvent(QResizeEvent* event) override;
     void mousePressEvent(QMouseEvent* event) override;
     void mouseMoveEvent(QMouseEvent* event) override;
     void leaveEvent(QEvent* event) override;
@@ -100,7 +105,10 @@ private:
     void setupLabelFont();
     void reloadLabelFont();
     void setStageHovered(bool hovered);
-    void updateThumbnailForCurrentItem();
+    void updateSelectionLens(bool animate);
+    void updateThumbnailForCurrentItem(bool coalesceHover = false);
+    void updateThumbnailForCurrentItemNow();
+    void scheduleStageNudge(HWND hwnd);
     void hideThumbnails();
     /// 应用当前深浅色主题：底部标题颜色、选中/悬停/描边色、面板与列表重绘
     void applyTheme();
@@ -119,18 +127,23 @@ private:
     QHash<QString, QHash<HWND, QDateTime>> winActiveOrder;
     QList<HWND> groupWindowOrder; // for Alt+` 同组窗口切换
 
-    // --- Liquid Glass 主题与舞台微光状态缓存（applyTheme 更新；paintEvent 零 QSettings 读取）---
+    // --- Liquid Glass 主题、滑动透镜与舞台微光状态缓存（applyTheme 更新；paintEvent 零 QSettings 读取）---
     bool cachedIsDark = true;
     bool cachedTransparent = true;
     bool stageHovered = false;
     qreal stageHoverProgress = 0.0;
     QVariantAnimation* stageHoverAnim = nullptr;
+    QRectF lensCurrentRect;
+    QRectF lensStartRect;
+    QRectF lensTargetRect;
+    QVariantAnimation* lensAnim = nullptr;
 
     // --- 状态：替代原函数内 static（跨调用存活、存在悬垂/污染风险）---
     // rotateTaskbarWindowInGroup 状态
     QString taskbarLastPath;
     HWND taskbarLastHwnd = nullptr;
     bool isLastTaskbarForward = true;
+    bool taskbarLeftHeld = false;
     QTimer* taskbarReleaseTimer = nullptr;
     // Ctrl+Alt+Tab pinned 模式：松开按键后保持显示，Enter/点击确认，Esc 取消
     bool pinned = false;
@@ -141,6 +154,9 @@ private:
     HTHUMBNAIL stageThumbnail = nullptr;         // 方案 2：macOS 26 舞台集成 DWM 缩略图
     HWND stageTargetHwnd = nullptr;
     QRect stageRect;
+    QTimer* stageNudgeTimer = nullptr;
+    int stageNudgeStep = 0;
+    QTimer* thumbCoalesceTimer = nullptr;
     void updateStageThumbnailProperties();
 };
 

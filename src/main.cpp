@@ -6,6 +6,7 @@
 #include <QMessageBox>
 #include <qoperatingsystemversion.h>
 #include <QStyleHints>
+#include <memory>
 #include "UpdateDialog.h"
 #include "widget.h"
 #include "utils/winEventHook.h"
@@ -53,7 +54,7 @@ int main(int argc, char* argv[]) {
     // 深浅色模式：默认跟随系统自动切换；config.ini 的 `ThemeMode` 可强制 light/dark（见 Theme.h）
     Theme::applyConfiguredScheme();
     qApp->setQuitOnLastWindowClosed(false);
-    auto* winSwitcher = new Widget;
+    auto winSwitcher = std::make_unique<Widget>();
     winSwitcher->prepareListWidget(); // 优化：对ListWidget进行预先初始化，首次执行`setCurrentRow`特别耗时(472ms)
     Util::startIconPrefetch(); // 图标后台预取：新应用图标由工作线程提前提取，弹窗时无需首次同步等待
 
@@ -61,17 +62,18 @@ int main(int argc, char* argv[]) {
         unhookWinEvent();
     });
 
-    KeyboardHooker kbHooker(winSwitcher);
+    KeyboardHooker kbHooker(winSwitcher.get());
     TaskbarWheelHooker tbHooker;
     QObject::connect(&tbHooker, &TaskbarWheelHooker::tabWheelEvent,
-                     winSwitcher, &Widget::rotateTaskbarWindowInGroup, Qt::QueuedConnection);
+                     winSwitcher.get(), &Widget::rotateTaskbarWindowInGroup, Qt::QueuedConnection);
     // QueueConnection is important, ensure async, avoiding blocking the hook process
     QObject::connect(&tbHooker, &TaskbarWheelHooker::leaveTaskbar,
-                     winSwitcher, &Widget::clearGroupWindowOrder, Qt::QueuedConnection);
+                     winSwitcher.get(), &Widget::clearGroupWindowOrder, Qt::QueuedConnection);
 
-    setWinEventHook([winSwitcher](DWORD event, HWND hwnd) {
+    Widget* switcherRaw = winSwitcher.get();
+    setWinEventHook([switcherRaw](DWORD event, HWND hwnd) {
         if (event == EVENT_OBJECT_DESTROY) {
-            winSwitcher->notifyWindowDestroyed(hwnd);
+            switcherRaw->notifyWindowDestroyed(hwnd);
             return;
         }
 
@@ -88,7 +90,7 @@ int main(int argc, char* argv[]) {
             // 对于Follower启动的CMD，由于Follower先行隐藏，会导致焦点先回落到上个窗口，再到新窗口 （但是用Win键打开的cmd没事）
             // 但是此时GetForegroundWindow()还是上个窗口，可能是更新不及时，所以 ^1-1 处的方案不可行
             // 问题不大，本程序hook了Alt+Tab，已经不会出现两次Event了
-            winSwitcher->notifyForegroundChanged(hwnd, Widget::WinEvent);
+            switcherRaw->notifyForegroundChanged(hwnd, Widget::WinEvent);
             // ForegroundStaging貌似是辅助过渡动画
             // 检测 Alt 按下，防止误判 Win+Tab (任务视图)；类名查询移入条件（短路：仅前两项通过才发起系统调用）
             QString className;
@@ -98,11 +100,11 @@ int main(int argc, char* argv[]) {
                 // 且：XamlExplorerHostIslandWindow 会导致误检测（某些系统版本，任务栏app窗口>1时，点击窗口）
                 qDebug() << "任务切换 detected!" << className;
                 // 非阻塞式异步重试，彻底移除主线程 Sleep(10)，避免冻结 Qt 事件循环与界面绘制
-                winSwitcher->requestShow();
+                switcherRaw->requestShow();
                 for (int t = 1; t <= 4; ++t) {
-                    QTimer::singleShot(15 * t, winSwitcher, [winSwitcher]() {
-                        if (!winSwitcher->isForeground()) {
-                            winSwitcher->requestShow();
+                    QTimer::singleShot(15 * t, switcherRaw, [switcherRaw]() {
+                        if (!switcherRaw->isForeground()) {
+                            switcherRaw->requestShow();
                         }
                     });
                 }

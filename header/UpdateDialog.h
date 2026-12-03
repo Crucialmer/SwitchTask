@@ -28,7 +28,18 @@ public:
     static QVersionNumber normalizeVersion(const QString& ver);
 
 private:
+    enum class UpdateState {
+        Idle,
+        Checking,
+        Available,
+        UpToDate,
+        Downloading,
+        Error,
+    };
+
     void applyTheme(); // 更新说明区随深浅色模式着色
+    void refreshAppIcon();
+    void repolishBadge();
     void fetchGithubReleaseInfo();
     void download(const QString& url, const QString& savePath);
     QString writeBat(const QString& sourceDir, const QString& targetDir) const;
@@ -38,13 +49,19 @@ signals:
     void downloadSucceed(const QString& filePath);
 
 protected:
+    bool event(QEvent* event) override;
     void showEvent(QShowEvent*) override;
+    void resizeEvent(QResizeEvent*) override;
+    void closeEvent(QCloseEvent*) override;
     void paintEvent(QPaintEvent*) override;
 
 private:
     Ui::UpdateDialog* ui;
     MacTitleBar* m_titleBar = nullptr;
     QNetworkAccessManager manager;
+    QNetworkReply* m_fetchReply = nullptr;
+    UpdateState m_state = UpdateState::Idle;
+    bool m_updateLaunched = false;
     static constexpr auto Owner = "Crucialmer";
     static constexpr auto Repo = "SwitchTask"; // 自更新检查指向本仓库的 Release
     const QVersionNumber version = normalizeVersion(QApplication::applicationVersion());

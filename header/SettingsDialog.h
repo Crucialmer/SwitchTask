@@ -24,14 +24,18 @@ public:
     void applyTheme();
 
 protected:
+    bool event(QEvent* event) override;
     void showEvent(QShowEvent* event) override;
+    void resizeEvent(QResizeEvent* event) override;
     void paintEvent(QPaintEvent* event) override;
 
 private:
     void setupUi();
     void adjustDialogGeometry();
+    void refreshHeroIcon();
 
     MacTitleBar* m_titleBar = nullptr;
+    QLabel* m_heroIconLabel = nullptr;
     QScrollArea* m_scrollArea = nullptr;
     QWidget* m_scrollContent = nullptr;
     QWidget* m_bottomBar = nullptr;

@@ -11,9 +11,12 @@
 
 class QPaintEvent;
 class QResizeEvent;
+class QShowEvent;
 class QHideEvent;
 class QMouseEvent;
 class QEnterEvent;
+class QEvent;
+class QTimer;
 class QVariantAnimation;
 
 /// 方案 1：macOS 26 Liquid Glass 悬浮微型卡片（Floating Preview Island）
@@ -47,7 +50,9 @@ public:
     HWND hWnd() const { return (HWND)winId(); }
 
 protected:
+    bool event(QEvent* event) override;
     void paintEvent(QPaintEvent* event) override;
+    void showEvent(QShowEvent* event) override;
     void hideEvent(QHideEvent* event) override;
     void resizeEvent(QResizeEvent* event) override;
     void mousePressEvent(QMouseEvent* event) override;
@@ -56,7 +61,8 @@ protected:
 
 private:
     void setHovered(bool hovered);
-    void updateThumbnailProperties();
+    void scheduleRenderNudge(HWND hwnd);
+    void updateThumbnailProperties(bool force = false);
     void updatePopupGeometry(const QRect& iconGlobalRect, QScreen* screen);
     QSize querySourceSize() const;
 
@@ -65,9 +71,13 @@ private:
     HTHUMBNAIL m_hThumbnail = nullptr;
     QPropertyAnimation* m_posAnim = nullptr;
     QVariantAnimation* m_hoverAnim = nullptr;
+    QTimer* m_nudgeTimer = nullptr;
+    int m_nudgeStep = 0;
     QRect m_lastIconGlobalRect;
     QScreen* m_targetScreen = nullptr;
     QRect m_lastFitRect;
+    RECT m_lastDestRect{};
+    bool m_hasLastDestRect = false;
     bool m_isDark = true;
     bool m_transparent = true;
     bool m_hovered = false;

@@ -4,6 +4,38 @@
 
 ---
 
+## [v3.8] - 2026-12-03
+
+深度稳定性加固与 **macOS 26 (Tahoe / Liquid Glass)** 设计美学及微交互全面精修。
+
+### 🛡️ 稳定性加固与缺陷修复
+
+- **修复任务栏滚轮切换数值解析回归（TaskbarWheelHooker）**：修复 `QStringView::toInt()` 无法解析 `"1 个运行窗口"` 等带后缀文本导致恒返回 `0` 的缺陷，改为零堆分配前导数字扫描，彻底恢复任务栏滚轮切换。
+- **修复竖屏 / 窄屏下舞台布局 `qBound` 崩溃与宽度溢出（Widget）**：在 `recomputeAdaptiveGrid()` 与 `relayoutGeometry()` 中根据可用工作区宽度钳制舞台高度与最小宽度，并严格对齐最长标题宽度计算，消除竖屏越界断言风险。
+- **修复低级钩子启动竞态与快速连按 `Alt+Tab+Tab` 吃键问题**：
+  - `KeyboardHooker` 与 `TaskbarWheelHooker` 改用 `std::shared_ptr<std::promise<bool>>` 与原子实例句柄，消除超时后栈内存悬垂引用与跨线程读取竞态；
+  - 新增 250ms 入队窗口期判断，连按 `Alt+Tab+Tab` 直接经 Qt 事件队列顺延切换而非重置列表；
+  - 放开弹窗可见但非前台（如开始菜单或管理员窗口持有焦点）时的 `Esc` / `Tab` / 方向键控制，并避免空闲态每次松开 `Alt` 唤醒 GUI 线程。
+- **修复 `AttachThreadInput` 挂起窗口防卡死与僵尸置顶窗死角**：调用 `AttachThreadInput` 前检查 `IsHungAppWindow()`；焦点切至同进程其他窗口或光标移出未持有焦点的面板时自动收起。
+- **修复任务栏滚轮多余 `MOUSEEVENTF_LEFTUP`、UWP 包版本比较与退出生命周期**：
+  - 严格配对 `taskbarLeftHeld` 按压释放状态，校验延时切换句柄有效性并移除重入风险高的 `processEvents()`；
+  - 修复 `AppUtil::comparePackageFullNames()` 误用 `SUCCEEDED()` 判断 Win32 错误码的问题，补齐后台预热线程 `aboutToQuit` 等待与 `Startup::off()` 无闪窗 `CreateProcessW` 清理；
+  - 主入口 `winSwitcher` 改由 `std::unique_ptr` 托管确保退出时正常析构释放 DWM 资源；`UpdateDialog` 关闭中止下载、状态枚举化并增加批处理文件名字符白名单保护。
+
+### 🎨 macOS 26 (Liquid Glass) 美学与交互精修
+
+- **连续超椭圆精准毛玻璃裁切与透明开关闭环（setWindowBlur）**：新增 `applyWindowContinuousRegion` 基于物理 DPI 连续曲率路径生成 `HRGN` 裁切窗口模糊区，彻底消除 `r=24/18/16/12` 大圆角四角模糊“耳角漏底”；系统关闭「透明效果」时显式切换至 `ACCENT_DISABLED`。
+- **95ms `OutCubic` 平滑滑动聚光透镜与最小化状态标识**：
+  - 选中聚光透镜由 `Widget` 底层统一渲染，支持 `95ms OutCubic` 跨格平滑滑移；
+  - 为已最小化窗口增加克制的图标透明度区分与底部 `4px` 状态微点，并在大舞台右上角叠加「已最小化」液态玻璃胶囊角标。
+- **DWM 缩略图边界与精度精修**：通过 `DWMWA_EXTENDED_FRAME_BOUNDS` 裁切 Win32 隐形缩放阴影边，修正高 DPI 下 `QRect::right/bottom` 1px 偏移，`ThumbnailPopupWidget` 先注册缩略图再计算尺寸并增加 `16ms` 悬停合帧与目标矩形去重，向下翻转避让底部标题栏。
+- **跨窗口质感与组件对齐**：
+  - `SettingsDialog`、`UpdateDialog` 与 `MacToast` 统一由 `Theme::paintLiquidGlassSurface` 绘制连续超椭圆外框（移除 QSS 圆形圆角冲突），`MacToast` 取消固定高度支持长文案自适应撑高；
+  - `MacTitleBar` 补齐失焦中性灰态与不可缩放窗口禁用绿灯（`UpdateDialog` 标题栏全宽贴边）；`MacSegmentedControl` / `MacToggleSwitch` 支持键盘焦点与 12px 清晰字体；
+  - 托盘菜单新增浅色选中态白色箭头资源 `chevron-right-selected.svg`、混合 DPI 动态图标刷新及真实钩子/更新呼吸状态灯联动。
+
+---
+
 ## [v3.7] - 2026-11-26
 
 新增「弹出任务窗口颜色」独立配色选项（默认深色），并将「界面外观主题」精确收敛为仅作用于系统托盘右键弹出窗口。

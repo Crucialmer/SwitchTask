@@ -14,6 +14,9 @@
 #include <QIcon>
 #include <QScrollArea>
 #include <QScrollBar>
+#include <QResizeEvent>
+#include <QShowEvent>
+#include <QEvent>
 
 SettingsDialog::SettingsDialog(QWidget* parent) : QDialog(parent) {
     setWindowFlags(Qt::Window | Qt::FramelessWindowHint | Qt::NoDropShadowWindowHint | Qt::WindowStaysOnTopHint);
@@ -67,13 +70,10 @@ void SettingsDialog::setupUi() {
     heroLayout->setContentsMargins(4, 2, 4, 4);
     heroLayout->setSpacing(12);
 
-    auto* heroIconLabel = new QLabel(heroWidget);
-    const qreal dpr = devicePixelRatioF();
-    QPixmap iconPm = QIcon(":/img/icon.ico").pixmap(QSize(qRound(40 * dpr), qRound(40 * dpr)));
-    iconPm.setDevicePixelRatio(dpr);
-    heroIconLabel->setPixmap(iconPm);
-    heroIconLabel->setFixedSize(40, 40);
-    heroLayout->addWidget(heroIconLabel, 0, Qt::AlignVCenter);
+    m_heroIconLabel = new QLabel(heroWidget);
+    m_heroIconLabel->setFixedSize(40, 40);
+    refreshHeroIcon();
+    heroLayout->addWidget(m_heroIconLabel, 0, Qt::AlignVCenter);
 
     auto* heroTextLayout = new QVBoxLayout();
     heroTextLayout->setContentsMargins(0, 0, 0, 0);
@@ -397,27 +397,51 @@ void SettingsDialog::adjustDialogGeometry() {
     resize(500, targetH);
 }
 
+void SettingsDialog::refreshHeroIcon() {
+    if (!m_heroIconLabel) return;
+    const qreal dpr = devicePixelRatioF();
+    QPixmap iconPm = QIcon(":/img/icon.ico").pixmap(QSize(qRound(40 * dpr), qRound(40 * dpr)));
+    iconPm.setDevicePixelRatio(dpr);
+    m_heroIconLabel->setPixmap(iconPm);
+}
+
 void SettingsDialog::applyTheme() {
     Theme::refreshSystemVisualSettings();
+    const bool transparent = Theme::isTransparencyEnabled();
+    if (HWND hwnd = reinterpret_cast<HWND>(winId())) {
+        setWindowBlur(hwnd, transparent);
+        applyWindowContinuousRegion(hwnd, QRectF(rect()), 16.0, devicePixelRatioF(), transparent);
+    }
     setStyleSheet(Theme::macDialogStyleSheet());
     update();
 }
 
+bool SettingsDialog::event(QEvent* event) {
+    if (event->type() == QEvent::DevicePixelRatioChange) {
+        refreshHeroIcon();
+        applyWindowContinuousRegion(reinterpret_cast<HWND>(winId()), QRectF(rect()), 16.0, devicePixelRatioF(), Theme::isTransparencyEnabled());
+    }
+    return QDialog::event(event);
+}
+
+void SettingsDialog::resizeEvent(QResizeEvent* event) {
+    QDialog::resizeEvent(event);
+    applyWindowContinuousRegion(reinterpret_cast<HWND>(winId()), QRectF(rect()), 16.0, devicePixelRatioF(), Theme::isTransparencyEnabled());
+}
+
 void SettingsDialog::paintEvent(QPaintEvent* event) {
     Q_UNUSED(event);
-    QStyleOption opt;
-    opt.initFrom(this);
     QPainter p(this);
-    style()->drawPrimitive(QStyle::PE_Widget, &opt, &p, this);
-    Theme::paintLiquidGlassWindowRim(p, QRectF(rect()), 16.0, Theme::isDark());
+    p.setRenderHint(QPainter::Antialiasing);
+    Theme::paintLiquidGlassSurface(p, QRectF(rect()), 16.0, Theme::isDark(), Theme::isTransparencyEnabled());
 }
 
 void SettingsDialog::showEvent(QShowEvent* event) {
     QDialog::showEvent(event);
-    setWindowBlur(reinterpret_cast<HWND>(winId()));
     Util::setWindowRoundCorner(reinterpret_cast<HWND>(winId()));
 
     applyTheme();
+    refreshHeroIcon();
 
     // 刷新控件当前值（使用 QSignalBlocker 避免在展示时触发写配置与级联重绘）
     {
@@ -445,4 +469,5 @@ void SettingsDialog::showEvent(QShowEvent* event) {
 
     // 自动定位至屏幕工作区右下角
     MacTitleBar::positionBottomRight(this, 24);
+    applyWindowContinuousRegion(reinterpret_cast<HWND>(winId()), QRectF(rect()), 16.0, devicePixelRatioF(), Theme::isTransparencyEnabled());
 }

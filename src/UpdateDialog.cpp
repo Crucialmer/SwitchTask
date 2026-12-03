@@ -24,6 +24,12 @@
 #include "utils/Util.h"
 #include <QStyleOption>
 #include <QPainter>
+#include <QCloseEvent>
+#include <QResizeEvent>
+#include <QShowEvent>
+#include <QEvent>
+#include <QVBoxLayout>
+#include <QStyle>
 #include "QtCore/private/qzipreader_p.h"
 
 /// 更新链路白名单：仅放行 https + GitHub 及其资源 CDN 主机（防重定向到任意站点）
@@ -102,17 +108,29 @@ UpdateDialog::UpdateDialog(QWidget* parent) : QDialog(parent), ui(new Ui::Update
     ui->setupUi(this);
     setWindowTitle("SwitchTask 检查更新");
 
-    m_titleBar = new MacTitleBar(QStringLiteral("SwitchTask 检查更新"), this);
-    ui->verticalLayout->insertWidget(0, m_titleBar);
-    ui->verticalLayout->setContentsMargins(18, 0, 18, 14);
-    ui->verticalLayout->setSpacing(8);
+    m_titleBar = new MacTitleBar(QStringLiteral("SwitchTask 检查更新"), this, false);
+    // 标题栏全宽贴边（与 SettingsDialog 一致），内容区域装入内边距布局
+    ui->verticalLayout->setContentsMargins(0, 0, 0, 0);
+    ui->verticalLayout->setSpacing(0);
+    ui->verticalLayout->removeWidget(ui->heroWidget);
+    ui->verticalLayout->removeWidget(ui->card_notes);
+    ui->verticalLayout->removeWidget(ui->progressWidget);
+    ui->verticalLayout->removeWidget(ui->bottomWidget);
+    ui->verticalLayout->addWidget(m_titleBar);
+
+    auto* contentWrap = new QWidget(this);
+    auto* contentLayout = new QVBoxLayout(contentWrap);
+    contentLayout->setContentsMargins(18, 8, 18, 14);
+    contentLayout->setSpacing(8);
+    contentLayout->addWidget(ui->heroWidget);
+    contentLayout->addWidget(ui->card_notes, 1);
+    contentLayout->addWidget(ui->progressWidget);
+    contentLayout->addWidget(ui->bottomWidget);
+    ui->verticalLayout->addWidget(contentWrap, 1);
 
     // macOS 26 专属 48px 应用图标展示（适配 4K/8K 高 DPI 屏幕）
-    const qreal dpr = devicePixelRatioF();
-    QPixmap iconPm = QIcon(":/img/icon.ico").pixmap(QSize(qRound(48 * dpr), qRound(48 * dpr)));
-    iconPm.setDevicePixelRatio(dpr);
-    ui->label_icon->setPixmap(iconPm);
     ui->label_icon->setFixedSize(48, 48);
+    refreshAppIcon();
 
     ui->label_appName->setObjectName("label_appName");
     ui->label_badge->setObjectName("badge_gray");
@@ -146,7 +164,7 @@ UpdateDialog::UpdateDialog(QWidget* parent) : QDialog(parent), ui(new Ui::Update
     connect(ui->btn_recheck, &QPushButton::clicked, this, &UpdateDialog::fetchGithubReleaseInfo);
 
     connect(ui->btn_update, &QPushButton::clicked, this, [this] {
-        if (ui->btn_update->text() == QStringLiteral("完成") || ui->btn_update->text() == QStringLiteral("好")) {
+        if (m_state == UpdateState::UpToDate) {
             close();
             return;
         }
@@ -161,6 +179,7 @@ UpdateDialog::UpdateDialog(QWidget* parent) : QDialog(parent), ui(new Ui::Update
             ui->textBrowser->setMarkdown(QStringLiteral("### 下载被阻止❎\n\n检测到非法的下载地址来源。"));
             return;
         }
+        m_state = UpdateState::Downloading;
         ui->btn_update->setEnabled(false);
         ui->btn_recheck->setEnabled(false);
         ui->progressWidget->show();
@@ -184,14 +203,17 @@ UpdateDialog::UpdateDialog(QWidget* parent) : QDialog(parent), ui(new Ui::Update
                 const auto batPath = writeBat(relDir.absolutePath(), qApp->applicationDirPath());
                 if (batPath.isEmpty() || !QProcess::startDetached("cmd.exe", {"/c", QDir::toNativeSeparators(batPath)})) {
                     qWarning() << "#Failed to start updater bat:" << batPath;
+                    m_state = UpdateState::Error;
                     ui->textBrowser->setMarkdown(QStringLiteral("### 启动更新失败❎\n\n未能启动批处理更新程序，请稍后重试或前往 GitHub 手动下载。"));
                     ui->btn_update->setEnabled(true);
                     ui->btn_recheck->setEnabled(true);
                     return;
                 }
+                m_updateLaunched = true;
                 qApp->quit();
             } else {
                 qWarning() << "Extract failed" << filePath;
+                m_state = UpdateState::Error;
                 QFile::remove(filePath); // 解压失败时清理损坏包，避免目录内残留
                 ui->textBrowser->setMarkdown(QStringLiteral("### 解压失败❎\n\n更新包解压过程异常，文件可能损坏。"));
                 ui->btn_update->setEnabled(true);
@@ -199,6 +221,7 @@ UpdateDialog::UpdateDialog(QWidget* parent) : QDialog(parent), ui(new Ui::Update
             }
         } else {
             qWarning() << "Unsupported file type" << filePath;
+            m_state = UpdateState::Error;
             ui->textBrowser->setMarkdown(QStringLiteral("### 不支持的文件格式❎"));
             ui->btn_update->setEnabled(true);
             ui->btn_recheck->setEnabled(true);
@@ -211,13 +234,19 @@ UpdateDialog::UpdateDialog(QWidget* parent) : QDialog(parent), ui(new Ui::Update
 }
 
 UpdateDialog::~UpdateDialog() {
+    if (m_fetchReply) {
+        m_fetchReply->abort();
+        m_fetchReply = nullptr;
+    }
     if (downloadStatus.reply) {
         downloadStatus.reply->abort();
+        downloadStatus.reply = nullptr;
     }
     if (downloadStatus.file.isOpen()) {
         downloadStatus.file.close();
     }
-    if (!downloadStatus.file.fileName().isEmpty()) {
+    // 若已成功拉起外部替换脚本，保留包体供脚本拷贝或失败重试；否则清理未完成临时文件
+    if (!m_updateLaunched && !downloadStatus.file.fileName().isEmpty()) {
         QFile::remove(downloadStatus.file.fileName());
     }
     delete ui;
@@ -225,8 +254,17 @@ UpdateDialog::~UpdateDialog() {
 }
 
 void UpdateDialog::fetchGithubReleaseInfo() {
+    if (m_fetchReply) {
+        m_fetchReply->disconnect(this);
+        m_fetchReply->abort();
+        m_fetchReply->deleteLater();
+        m_fetchReply = nullptr;
+    }
+
+    m_state = UpdateState::Checking;
     ui->label_badge->setText(QStringLiteral("检查中..."));
     ui->label_badge->setObjectName("badge_gray");
+    repolishBadge();
     ui->label_ver->setText(QStringLiteral("正在连接 GitHub 获取最新版本信息..."));
     ui->label_notesTag->setText(QStringLiteral("Checking"));
     ui->textBrowser->setMarkdown(QStringLiteral("### 正在获取 Release 变更日志...\n\n请稍候，SwitchTask 正在从 GitHub 获取最新的发布记录。"));
@@ -234,12 +272,12 @@ void UpdateDialog::fetchGithubReleaseInfo() {
     ui->btn_update->setText(QStringLiteral("立即更新"));
     ui->btn_update->setEnabled(false);
     ui->btn_online->setEnabled(false);
-    applyTheme();
 
     const QString ApiUrl = QString("https://api.github.com/repos/%1/%2/releases/latest").arg(Owner, Repo);
     QNetworkRequest request(ApiUrl);
     request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
     auto* reply = manager.get(request);
+    m_fetchReply = reply;
     connect(reply, &QNetworkReply::redirected, this, [reply](const QUrl& redirectUrl) {
         if (!isAllowedGithubUrl(redirectUrl)) {
             qWarning() << "#Fetch redirect to disallowed host:" << redirectUrl.toString();
@@ -247,11 +285,18 @@ void UpdateDialog::fetchGithubReleaseInfo() {
         }
     });
     connect(reply, &QNetworkReply::finished, this, [this, reply] {
+        if (m_fetchReply == reply)
+            m_fetchReply = nullptr;
         reply->deleteLater();
         if (reply->error() != QNetworkReply::NoError) {
+            if (reply->error() == QNetworkReply::OperationCanceledError && m_state == UpdateState::Checking) {
+                return; // 被下一次重新检查主动取消
+            }
             qWarning() << "Failed to fetch update info" << reply->errorString();
+            m_state = UpdateState::Error;
             ui->label_badge->setText(QStringLiteral("获取失败"));
             ui->label_badge->setObjectName("badge_gray");
+            repolishBadge();
             ui->label_ver->setText(QStringLiteral("网络异常或 GitHub API 限流"));
             ui->label_notesTag->setText(QStringLiteral("Error"));
             ui->textBrowser->setMarkdown(QStringLiteral(
@@ -262,7 +307,6 @@ void UpdateDialog::fetchGithubReleaseInfo() {
                 .arg(reply->errorString()));
             ui->btn_update->setEnabled(false);
             ui->btn_online->setEnabled(true);
-            applyTheme();
             relInfo.downloadUrl.clear();
             relInfo.digest.clear();
             return;
@@ -277,13 +321,14 @@ void UpdateDialog::fetchGithubReleaseInfo() {
         relInfo.publishTime = toLocalTime(obj["published_at"].toString());
         if (relInfo.ver.isNull()) {
             qWarning() << "Cannot parse release tag:" << obj["tag_name"].toString();
+            m_state = UpdateState::Error;
             ui->label_badge->setText(QStringLiteral("解析失败"));
             ui->label_badge->setObjectName("badge_gray");
+            repolishBadge();
             ui->label_ver->setText(QStringLiteral("无法识别的 Release 标签"));
             ui->textBrowser->setMarkdown(QStringLiteral("### 无法识别 Release 标签❎\n\n%1").arg(obj["tag_name"].toString()));
             ui->btn_update->setEnabled(false);
             ui->btn_online->setEnabled(true);
-            applyTheme();
             relInfo.downloadUrl.clear();
             relInfo.digest.clear();
             return;
@@ -329,6 +374,7 @@ void UpdateDialog::fetchGithubReleaseInfo() {
 
         bool needUpdate = relInfo.ver.normalized() > version.normalized();
         if (needUpdate) {
+            m_state = UpdateState::Available;
             ui->label_badge->setText(QStringLiteral("发现新版本"));
             ui->label_badge->setObjectName("badge_blue");
             ui->label_ver->setText(QStringLiteral("当前安装 v%1 ➔ 官方最新 v%2 (%3)")
@@ -340,6 +386,7 @@ void UpdateDialog::fetchGithubReleaseInfo() {
             ui->btn_update->setText(QStringLiteral("立即更新"));
             ui->btn_update->setEnabled(!downloadStatus.reply);
         } else {
+            m_state = UpdateState::UpToDate;
             ui->label_badge->setText(QStringLiteral("已是最新"));
             ui->label_badge->setObjectName("badge_green");
             ui->label_ver->setText(QStringLiteral("当前安装：v%1 · 官方最新稳定版").arg(version.toString()));
@@ -354,7 +401,7 @@ void UpdateDialog::fetchGithubReleaseInfo() {
             ui->btn_update->setText(QStringLiteral("完成"));
             ui->btn_update->setEnabled(true);
         }
-        applyTheme();
+        repolishBadge();
         ui->btn_online->setEnabled(true);
     });
 }
@@ -467,6 +514,11 @@ void UpdateDialog::download(const QString& url, const QString& savePath) {
 }
 
 QString UpdateDialog::writeBat(const QString& sourceDir, const QString& targetDir) const {
+    static const QRegularExpression kUnsafeBatChars(QStringLiteral(R"([&|%^\"><\/\\])"));
+    if (archive.fileName.isEmpty() || archive.fileName.contains(QStringLiteral("..")) || kUnsafeBatChars.match(archive.fileName).hasMatch()) {
+        qWarning() << "#Unsafe archive fileName rejected:" << archive.fileName;
+        return {};
+    }
     const auto appDir = qApp->applicationDirPath();
     // bat 由 cmd.exe 按系统代码页(ANSI/OEM)解析——为避免中文乱码，bat 内容保持纯 ASCII：
     // 所有路径改用 %~dp0（=bat 所在目录）在运行时展开，cmd 内部以 Unicode 处理，不受代码页影响
@@ -579,18 +631,62 @@ void UpdateDialog::verifyUpdate(const QCoreApplication& app) {
     }
 }
 
-void UpdateDialog::showEvent(QShowEvent* event) {
-    QDialog::showEvent(event);
-    setWindowBlur(reinterpret_cast<HWND>(winId()));
-    Util::setWindowRoundCorner(reinterpret_cast<HWND>(winId()));
-    applyTheme(); // 同一实例会被复用：每次显示时同步当前主题
-
+void UpdateDialog::refreshAppIcon() {
+    if (!ui || !ui->label_icon) return;
     const qreal dpr = devicePixelRatioF();
     QPixmap iconPm = QIcon(":/img/icon.ico").pixmap(QSize(qRound(48 * dpr), qRound(48 * dpr)));
     iconPm.setDevicePixelRatio(dpr);
     ui->label_icon->setPixmap(iconPm);
+}
+
+void UpdateDialog::repolishBadge() {
+    if (!ui || !ui->label_badge || !ui->label_badge->style()) return;
+    ui->label_badge->style()->unpolish(ui->label_badge);
+    ui->label_badge->style()->polish(ui->label_badge);
+    ui->label_badge->update();
+}
+
+bool UpdateDialog::event(QEvent* event) {
+    if (event->type() == QEvent::DevicePixelRatioChange) {
+        refreshAppIcon();
+        applyWindowContinuousRegion(reinterpret_cast<HWND>(winId()), QRectF(rect()), 16.0, devicePixelRatioF(), Theme::isTransparencyEnabled());
+    }
+    return QDialog::event(event);
+}
+
+void UpdateDialog::resizeEvent(QResizeEvent* event) {
+    QDialog::resizeEvent(event);
+    applyWindowContinuousRegion(reinterpret_cast<HWND>(winId()), QRectF(rect()), 16.0, devicePixelRatioF(), Theme::isTransparencyEnabled());
+}
+
+void UpdateDialog::closeEvent(QCloseEvent* event) {
+    if (downloadStatus.reply) {
+        auto* activeReply = downloadStatus.reply;
+        downloadStatus.reply = nullptr;
+        activeReply->disconnect(this);
+        activeReply->abort();
+        activeReply->deleteLater();
+        if (downloadStatus.file.isOpen())
+            downloadStatus.file.close();
+        if (!downloadStatus.file.fileName().isEmpty())
+            QFile::remove(downloadStatus.file.fileName());
+        ui->progressWidget->hide();
+        ui->btn_recheck->setEnabled(true);
+        ui->btn_update->setEnabled(!relInfo.downloadUrl.isEmpty());
+        if (m_state == UpdateState::Downloading)
+            m_state = relInfo.downloadUrl.isEmpty() ? UpdateState::Idle : UpdateState::Available;
+    }
+    QDialog::closeEvent(event);
+}
+
+void UpdateDialog::showEvent(QShowEvent* event) {
+    QDialog::showEvent(event);
+    Util::setWindowRoundCorner(reinterpret_cast<HWND>(winId()));
+    applyTheme(); // 同一实例会被复用：每次显示时同步当前主题
+    refreshAppIcon();
 
     MacTitleBar::positionBottomRight(this, 24);
+    applyWindowContinuousRegion(reinterpret_cast<HWND>(winId()), QRectF(rect()), 16.0, devicePixelRatioF(), Theme::isTransparencyEnabled());
 
     if (downloadStatus.reply)
         return;
@@ -606,15 +702,18 @@ void UpdateDialog::showEvent(QShowEvent* event) {
 
 void UpdateDialog::paintEvent(QPaintEvent* event) {
     Q_UNUSED(event);
-    QStyleOption opt;
-    opt.initFrom(this);
     QPainter p(this);
-    style()->drawPrimitive(QStyle::PE_Widget, &opt, &p, this);
-    Theme::paintLiquidGlassWindowRim(p, QRectF(rect()), 16.0, Theme::isDark());
+    p.setRenderHint(QPainter::Antialiasing);
+    Theme::paintLiquidGlassSurface(p, QRectF(rect()), 16.0, Theme::isDark(), Theme::isTransparencyEnabled());
 }
 
 void UpdateDialog::applyTheme() {
     Theme::refreshSystemVisualSettings();
+    const bool transparent = Theme::isTransparencyEnabled();
+    if (HWND hwnd = reinterpret_cast<HWND>(winId())) {
+        setWindowBlur(hwnd, transparent);
+        applyWindowContinuousRegion(hwnd, QRectF(rect()), 16.0, devicePixelRatioF(), transparent);
+    }
     setStyleSheet(Theme::macDialogStyleSheet());
     update();
 }

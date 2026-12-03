@@ -8,6 +8,8 @@
 #include <QLinearGradient>
 #include <QMouseEvent>
 #include <QEnterEvent>
+#include <QKeyEvent>
+#include <QEvent>
 #include <QPoint>
 #include <QScreen>
 #include <QGuiApplication>
@@ -35,8 +37,27 @@ public:
         }
     }
 
+    void setEnabledState(bool enabled) {
+        if (m_enabled != enabled) {
+            m_enabled = enabled;
+            if (!m_enabled) {
+                m_hover = false;
+                m_pressed = false;
+            }
+            update();
+        }
+    }
+
+    void setWindowActive(bool active) {
+        if (m_windowActive != active) {
+            m_windowActive = active;
+            update();
+        }
+    }
+
 protected:
     void enterEvent(QEnterEvent*) override {
+        if (!m_enabled) return;
         m_hover = true;
         update();
     }
@@ -46,13 +67,13 @@ protected:
         update();
     }
     void mousePressEvent(QMouseEvent* e) override {
-        if (e->button() == Qt::LeftButton) {
+        if (m_enabled && e->button() == Qt::LeftButton) {
             m_pressed = true;
             update();
         }
     }
     void mouseReleaseEvent(QMouseEvent* e) override {
-        if (m_pressed && e->button() == Qt::LeftButton) {
+        if (m_enabled && m_pressed && e->button() == Qt::LeftButton) {
             m_pressed = false;
             update();
             if (rect().contains(e->pos()) && onClick) onClick();
@@ -61,6 +82,16 @@ protected:
     void paintEvent(QPaintEvent*) override {
         QPainter p(this);
         p.setRenderHint(QPainter::Antialiasing);
+
+        const bool dark = Theme::isDark();
+        if (!m_enabled || (!m_windowActive && !m_hover && !m_groupHover)) {
+            const QColor mutedFill = dark ? QColor(255, 255, 255, m_enabled ? 46 : 28) : QColor(0, 0, 0, m_enabled ? 36 : 22);
+            const QColor mutedBorder = dark ? QColor(255, 255, 255, 32) : QColor(0, 0, 0, 26);
+            p.setPen(QPen(mutedBorder, 0.8));
+            p.setBrush(mutedFill);
+            p.drawEllipse(QRectF(0.5, 0.5, 12.0, 12.0));
+            return;
+        }
 
         QColor baseColor, borderColor;
         switch (m_type) {
@@ -108,6 +139,8 @@ private:
     bool m_hover = false;
     bool m_groupHover = false;
     bool m_pressed = false;
+    bool m_enabled = true;
+    bool m_windowActive = true;
 };
 
 /// 交通灯联动容器：统一捕获三灯区域的进入/离开事件，驱动同步显符
@@ -126,6 +159,12 @@ public:
         layout->addWidget(minBtn);
         layout->addWidget(zoomBtn);
         setFixedSize(13 * 3 + 8 * 2, 13);
+    }
+
+    void setWindowActive(bool active) {
+        closeBtn->setWindowActive(active);
+        minBtn->setWindowActive(active);
+        zoomBtn->setWindowActive(active);
     }
 
     MacTrafficButton* closeBtn = nullptr;
@@ -153,8 +192,8 @@ private:
 /// macOS 26 原生自绘标题栏：三灯联动交通灯 + 居中标题 + 平滑拖拽移动窗口
 class MacTitleBar : public QWidget {
 public:
-    explicit MacTitleBar(const QString& title, QWidget* parentWindow = nullptr)
-        : QWidget(parentWindow), m_window(parentWindow) {
+    explicit MacTitleBar(const QString& title, QWidget* parentWindow = nullptr, bool resizable = true)
+        : QWidget(parentWindow), m_window(parentWindow), m_resizable(resizable) {
         setFixedHeight(40);
         setObjectName("macTitleBar");
 
@@ -169,12 +208,19 @@ public:
         m_lights->minBtn->onClick = [this] {
             if (m_window) m_window->showMinimized();
         };
-        m_lights->zoomBtn->onClick = [this] {
-            if (m_window) {
-                if (m_window->isMaximized()) m_window->showNormal();
-                else m_window->showMaximized();
-            }
-        };
+        m_lights->zoomBtn->setEnabledState(m_resizable);
+        if (m_resizable) {
+            m_lights->zoomBtn->onClick = [this] {
+                if (m_window) {
+                    if (m_window->isMaximized()) m_window->showNormal();
+                    else m_window->showMaximized();
+                }
+            };
+        }
+        if (m_window) {
+            m_window->installEventFilter(this);
+            m_lights->setWindowActive(m_window->isActiveWindow());
+        }
 
         layout->addWidget(m_lights, 0, Qt::AlignVCenter);
 
@@ -210,6 +256,12 @@ public:
     }
 
 protected:
+    bool eventFilter(QObject* watched, QEvent* event) override {
+        if (watched == m_window && event->type() == QEvent::ActivationChange && m_lights) {
+            m_lights->setWindowActive(m_window->isActiveWindow());
+        }
+        return QWidget::eventFilter(watched, event);
+    }
     void mousePressEvent(QMouseEvent* e) override {
         if (e->button() == Qt::LeftButton) {
             m_dragPos = e->globalPosition().toPoint() - (m_window ? m_window->frameGeometry().topLeft() : QPoint());
@@ -238,6 +290,7 @@ private:
     QLabel* m_titleLabel = nullptr;
     QPoint m_dragPos;
     bool m_dragging = false;
+    bool m_resizable = true;
 };
 
 #endif // WIN_SWITCHER_MACTITLEBAR_H

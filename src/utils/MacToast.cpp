@@ -13,11 +13,16 @@
 #include <QEasingCurve>
 #include <QPainter>
 #include <QMouseEvent>
+#include <QResizeEvent>
+#include <QShowEvent>
+#include <QEvent>
 #include <QScreen>
 #include <QGuiApplication>
+#include <QStyleHints>
 #include <QCursor>
 #include <QStyleOption>
 #include <QStyle>
+#include <Windows.h>
 
 namespace {
 
@@ -95,7 +100,8 @@ MacToast::MacToast(
     setAttribute(Qt::WA_ShowWithoutActivating); // 绝对不抢夺前台活动焦点
     setWindowOpacity(0.0); // 防止入场动画启动前 1 帧以不透明态闪现
     setCursor(Qt::PointingHandCursor);
-    setFixedSize(340, 68);
+    setFixedWidth(340);
+    setMinimumHeight(68);
 
     auto* rootLayout = new QVBoxLayout(this);
     rootLayout->setContentsMargins(0, 0, 0, 0);
@@ -143,16 +149,46 @@ MacToast::MacToast(
     rootLayout->addWidget(m_frame);
 
     setStyleSheet(Theme::macDialogStyleSheet());
+    connect(QGuiApplication::styleHints(), &QStyleHints::colorSchemeChanged, this, [this](Qt::ColorScheme) {
+        Theme::refreshSystemVisualSettings();
+        const bool transparent = Theme::isTransparencyEnabled();
+        if (HWND hwnd = reinterpret_cast<HWND>(winId())) {
+            setWindowBlur(hwnd, transparent);
+            applyWindowContinuousRegion(hwnd, QRectF(rect()), 16.0, devicePixelRatioF(), transparent);
+        }
+        setStyleSheet(Theme::macDialogStyleSheet());
+        update();
+    });
 
     m_dismissTimer = new QTimer(this);
     m_dismissTimer->setSingleShot(true);
     connect(m_dismissTimer, &QTimer::timeout, this, &MacToast::fadeOutAndClose);
 }
 
+bool MacToast::event(QEvent* event) {
+    if (event->type() == QEvent::DevicePixelRatioChange) {
+        applyWindowContinuousRegion(reinterpret_cast<HWND>(winId()), QRectF(rect()), 16.0, devicePixelRatioF(), Theme::isTransparencyEnabled());
+    }
+    return QWidget::event(event);
+}
+
+void MacToast::resizeEvent(QResizeEvent* event) {
+    QWidget::resizeEvent(event);
+    applyWindowContinuousRegion(reinterpret_cast<HWND>(winId()), QRectF(rect()), 16.0, devicePixelRatioF(), Theme::isTransparencyEnabled());
+}
+
 void MacToast::showEvent(QShowEvent* event) {
     QWidget::showEvent(event);
-    setWindowBlur(reinterpret_cast<HWND>(winId()));
-    Util::setWindowRoundCorner(reinterpret_cast<HWND>(winId()));
+    Theme::refreshSystemVisualSettings();
+    const bool transparent = Theme::isTransparencyEnabled();
+    HWND hwnd = reinterpret_cast<HWND>(winId());
+    if (hwnd) {
+        LONG_PTR exStyle = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, exStyle | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW);
+        setWindowBlur(hwnd, transparent);
+        Util::setWindowRoundCorner(hwnd);
+        applyWindowContinuousRegion(hwnd, QRectF(rect()), 16.0, devicePixelRatioF(), transparent);
+    }
     setStyleSheet(Theme::macDialogStyleSheet());
 
     // macOS 26 通知浮岛入场：微距上浮滑入 + 平滑淡入
@@ -217,11 +253,9 @@ void MacToast::mousePressEvent(QMouseEvent* event) {
 
 void MacToast::paintEvent(QPaintEvent* event) {
     Q_UNUSED(event);
-    QStyleOption opt;
-    opt.initFrom(this);
     QPainter p(this);
-    style()->drawPrimitive(QStyle::PE_Widget, &opt, &p, this);
-    Theme::paintLiquidGlassWindowRim(p, QRectF(rect()), 16.0, Theme::isDark());
+    p.setRenderHint(QPainter::Antialiasing);
+    Theme::paintLiquidGlassSurface(p, QRectF(rect()), 16.0, Theme::isDark(), Theme::isTransparencyEnabled());
 }
 
 void MacToast::showToast(
@@ -237,6 +271,7 @@ void MacToast::showToast(
     }
 
     auto* toast = new MacToast(title, message, type, durationMs, std::move(onClick));
+    toast->adjustSize(); // 长文本动态撑高，绝不纵向裁切
     s_activeToast = toast;
 
     QScreen* screen = (CFG.getDisplayMonitor() == PrimaryMonitor)
