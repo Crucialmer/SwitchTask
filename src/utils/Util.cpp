@@ -1090,10 +1090,10 @@ bool isTaskbarWindow(HWND hwnd) {
         if (qAbs(winW - srcSize.cx) > 2 || qAbs(winH - srcSize.cy) > 2)
             return fallback;
 
-        const LONG trimL = qBound<LONG>(0, extRect.left - winRect.left, 32);
-        const LONG trimT = qBound<LONG>(0, extRect.top - winRect.top, 32);
-        const LONG trimR = qBound<LONG>(0, winRect.right - extRect.right, 32);
-        const LONG trimB = qBound<LONG>(0, winRect.bottom - extRect.bottom, 32);
+        const LONG trimL = qBound<LONG>(0L, extRect.left - winRect.left, 32L);
+        const LONG trimT = qBound<LONG>(0L, extRect.top - winRect.top, 32L);
+        const LONG trimR = qBound<LONG>(0L, winRect.right - extRect.right, 32L);
+        const LONG trimB = qBound<LONG>(0L, winRect.bottom - extRect.bottom, 32L);
 
         RECT trimmed{trimL, trimT, srcSize.cx - trimR, srcSize.cy - trimB};
         if (trimmed.right - trimmed.left <= 32 || trimmed.bottom - trimmed.top <= 32)
