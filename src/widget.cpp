@@ -532,7 +532,7 @@ void Widget::updateSelectionLens(bool animate) {
     const QRect itemRect = lw->visualItemRect(cur);
     if (!itemRect.isValid()) return;
     const QRectF target(
-        lw->mapTo(this, itemRect.topLeft()),
+        lw->viewport()->mapTo(this, itemRect.topLeft()),
         QSizeF(itemRect.size())
     );
     const QRectF prevUnion = lensCurrentRect.united(target);
@@ -571,19 +571,28 @@ void Widget::paintEvent(QPaintEvent*) { // 不绘制会导致鼠标穿透背景
             f.setPointSize(10);
             painter.setFont(f);
             painter.drawText(stageRect, Qt::AlignCenter, QStringLiteral("窗口已最小化或暂无实时画面"));
-        } else if (IsIconic(stageTargetHwnd)) {
-            // 最小化窗口缩略图可能停留在旧静态帧：于舞台右上角叠加克制的液态玻璃状态胶囊提示
-            const QRectF badgeRect(stageRect.right() - 74.0, stageRect.top() + 10.0, 62.0, 22.0);
-            const QPainterPath badgePath = Util::continuousRoundedRectPath(badgeRect, 11.0);
-            painter.setPen(QPen(cachedIsDark ? QColor(255, 255, 255, 48) : QColor(0, 0, 0, 24), 1.0));
-            painter.setBrush(cachedIsDark ? QColor(20, 22, 28, 178) : QColor(250, 251, 254, 210));
-            painter.drawPath(badgePath);
-            painter.setPen(cachedIsDark ? QColor(245, 245, 248, 225) : QColor(32, 34, 38, 220));
-            QFont badgeFont = painter.font();
-            badgeFont.setPixelSize(11);
-            badgeFont.setWeight(QFont::Medium);
-            painter.setFont(badgeFont);
-            painter.drawText(badgeRect, Qt::AlignCenter, QStringLiteral("已最小化"));
+        }
+    }
+
+    // 最小化窗口状态胶囊：置于面板右下角（与底部标题垂直居中对齐，避开 DWM 缩略图合成层且绝不与长标题重叠）
+    if (lw) {
+        if (auto* cur = lw->currentItem()) {
+            const auto info = cur->data(Qt::UserRole).value<WindowInfo>();
+            if (info.isMinimized && ui && ui->label) {
+                const QRectF badgeRect(width() - 86.0, ui->label->y() + (ui->label->height() - 22.0) * 0.5, 64.0, 22.0);
+                if (badgeRect.left() > ui->label->geometry().right() + 8) {
+                    const QPainterPath badgePath = Util::continuousRoundedRectPath(badgeRect, 11.0);
+                    painter.setPen(QPen(cachedIsDark ? QColor(255, 255, 255, 44) : QColor(0, 0, 0, 24), 1.0));
+                    painter.setBrush(cachedIsDark ? QColor(255, 255, 255, 22) : QColor(0, 0, 0, 14));
+                    painter.drawPath(badgePath);
+                    painter.setPen(cachedIsDark ? QColor(245, 245, 248, 215) : QColor(42, 42, 46, 210));
+                    QFont badgeFont = painter.font();
+                    badgeFont.setPixelSize(11);
+                    badgeFont.setWeight(QFont::Medium);
+                    painter.setFont(badgeFont);
+                    painter.drawText(badgeRect, Qt::AlignCenter, QStringLiteral("已最小化"));
+                }
+            }
         }
     }
 

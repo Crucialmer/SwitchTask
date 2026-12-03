@@ -16,6 +16,7 @@
 #include <QStyleHints>
 #include <QIcon>
 #include <QDebug>
+#include <QEvent>
 #include "utils/Startup.h"
 #include "utils/ConfigManager.h"
 #include "utils/UpdateChecker.h"
@@ -26,6 +27,32 @@
 #include "utils/setWindowBlur.h"
 #include "utils/KeyboardHooker.h"
 #include "utils/Util.h"
+
+namespace {
+class MenuRegionFilter final : public QObject {
+public:
+    explicit MenuRegionFilter(QObject* parent = nullptr) : QObject(parent) {}
+
+protected:
+    bool eventFilter(QObject* watched, QEvent* event) override {
+        const auto type = event->type();
+        if (type == QEvent::Show || type == QEvent::Resize || type == QEvent::DevicePixelRatioChange) {
+            if (auto* m = qobject_cast<QMenu*>(watched)) {
+                if (m->width() > 2 && m->height() > 2) {
+                    applyWindowContinuousRegion(
+                        reinterpret_cast<HWND>(m->winId()),
+                        QRectF(m->rect()),
+                        12.0,
+                        m->devicePixelRatioF(),
+                        Theme::isTransparencyEnabled()
+                    );
+                }
+            }
+        }
+        return QObject::eventFilter(watched, event);
+    }
+};
+} // namespace
 
 /// 状态呼吸圆点：抗锯齿矢量圆点绘制，带外圈半透明柔和氛围光晕，默认 Apple Traffic Green (#34C759)
 class StatusDot : public QWidget {
@@ -321,6 +348,11 @@ void SystemTray::setMenu(QWidget* parent) {
     menu->addAction(act_quit);
     this->setContextMenu(menu);
 
+    // 连续圆角 HRGN 裁切必须在 Show / Resize 尺寸就绪后执行（aboutToShow 阶段 menu->rect() 尚未排版，过早裁切会截断高度）
+    auto* menuRegionFilter = new MenuRegionFilter(menu);
+    menu->installEventFilter(menuRegionFilter);
+    menu_monitor->installEventFilter(menuRegionFilter);
+
     // 毛玻璃与圆角在【每次弹出时】应用到当时的 HWND：QMenu::popup 会先按目标屏幕创建窗口，
     // 若构造期提前 winId()，原生窗口会被钉在启动屏幕的 DPI 上（多屏混合缩放场景）；重放幂等
     connect(menu, &QMenu::aboutToShow, menu, [this] {
@@ -329,7 +361,6 @@ void SystemTray::setMenu(QWidget* parent) {
         HWND hwnd = reinterpret_cast<HWND>(menu->winId());
         setWindowBlur(hwnd, transparent);
         Util::setWindowRoundCorner(hwnd);
-        applyWindowContinuousRegion(hwnd, QRectF(menu->rect()), 12.0, menu->devicePixelRatioF(), transparent);
         if (headerWidget) {
             headerWidget->refreshIcon();
             if (!KeyboardHooker::isInstalled()) {
@@ -347,7 +378,6 @@ void SystemTray::setMenu(QWidget* parent) {
         HWND hwnd = reinterpret_cast<HWND>(menu_monitor->winId());
         setWindowBlur(hwnd, transparent);
         Util::setWindowRoundCorner(hwnd);
-        applyWindowContinuousRegion(hwnd, QRectF(menu_monitor->rect()), 12.0, menu_monitor->devicePixelRatioF(), transparent);
     });
 
     // 主题刷新：系统深浅色切换 / 配置修改后即时重新着色
