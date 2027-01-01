@@ -1061,27 +1061,28 @@ void Widget::paintEvent(QPaintEvent*) { // 不绘制会导致鼠标穿透背景
         painter.drawText(lw->geometry(), Qt::AlignCenter, QStringLiteral("未找到匹配的窗口 · 按 Esc 清空搜索"));
     }
 
-    // macOS 26 Liquid Glass 平滑滑动选中聚光透镜（裁剪在列表视口内；紧凑列表左缘叠加 3px Apple 蓝微锚点）
+    // macOS 26 Liquid Glass 平滑滑动选中聚光透镜（网格保留经典婴儿蓝；紧凑列表使用 Spotlight 通透冷蓝玻璃 + 3px 亮蓝锚点）
     if (!lensCurrentRect.isEmpty() && lw) {
         painter.save();
         painter.setClipRect(lw->geometry());
-        const QRectF lensRect = lensCurrentRect.adjusted(1.5, (cachedLayout == LayoutList ? 1.0 : 1.5), -1.5, (cachedLayout == LayoutList ? -1.0 : -1.5));
+        const bool isList = (cachedLayout == LayoutList);
+        const QRectF lensRect = lensCurrentRect.adjusted(1.5, (isList ? 1.0 : 1.5), -1.5, (isList ? -1.0 : -1.5));
         const qreal listLensR = (lensRect.height() <= 30.0) ? 7.0 : 10.0;
-        const QPainterPath lensPath = (cachedLayout == LayoutList)
+        const QPainterPath lensPath = isList
             ? Util::continuousRoundedRectPath(lensRect, listLensR)
             : Util::squirclePath(lensRect);
 
         QLinearGradient fillGrad(lensRect.topLeft(), lensRect.bottomLeft());
-        fillGrad.setColorAt(0.0, Theme::selectionFillTop());
-        fillGrad.setColorAt(1.0, Theme::selectionFillBottom());
+        fillGrad.setColorAt(0.0, isList ? Theme::listSelectionFillTop() : Theme::selectionFillTop());
+        fillGrad.setColorAt(1.0, isList ? Theme::listSelectionFillBottom() : Theme::selectionFillBottom());
         painter.setPen(Qt::NoPen);
         painter.setBrush(fillGrad);
         painter.drawPath(lensPath);
 
-        const QColor innerHi = Theme::selectionInnerHighlight();
+        const QColor innerHi = isList ? Theme::listSelectionInnerHighlight() : Theme::selectionInnerHighlight();
         if (innerHi.alpha() > 0) {
             const QRectF innerRect = lensRect.adjusted(1.0, 1.0, -1.0, -1.0);
-            const QPainterPath innerPath = (cachedLayout == LayoutList)
+            const QPainterPath innerPath = isList
                 ? Util::continuousRoundedRectPath(innerRect, qMax<qreal>(4.0, listLensR - 1.0))
                 : Util::squirclePath(innerRect);
             QLinearGradient highlightGrad(innerRect.topLeft(), QPointF(innerRect.left(), innerRect.top() + innerRect.height() * 0.42));
@@ -1092,18 +1093,18 @@ void Widget::paintEvent(QPaintEvent*) { // 不绘制会导致鼠标穿透背景
             painter.drawPath(innerPath);
         }
 
-        const QColor strokeCol = Theme::selectionStroke();
+        const QColor strokeCol = isList ? Theme::listSelectionStroke() : Theme::selectionStroke();
         if (strokeCol.alpha() > 0) {
             painter.setPen(QPen(strokeCol, 1.0));
             painter.setBrush(Qt::NoBrush);
             painter.drawPath(lensPath);
         }
 
-        if (cachedLayout == LayoutList) {
+        if (isList) {
             const qreal barH = qBound<qreal>(10.0, lensRect.height() - 12.0, 18.0);
             const QRectF barRect(lensRect.left() + 3.5, lensRect.center().y() - barH * 0.5, 3.0, barH);
             painter.setPen(Qt::NoPen);
-            painter.setBrush(cachedIsDark ? QColor(0x0A, 0x84, 0xFF, 235) : QColor(0x00, 0x7A, 0xFF, 235));
+            painter.setBrush(Theme::listSelectionAccentBar());
             painter.drawRoundedRect(barRect, 1.5, 1.5);
         }
         painter.restore();

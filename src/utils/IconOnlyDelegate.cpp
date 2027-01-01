@@ -142,16 +142,25 @@ void IconOnlyDelegate::paint(QPainter* painter, const QStyleOptionViewItem& opti
             const int capDim = isCompact ? 16 : 18;
             const QRectF capRect(rightLimit - capDim, option.rect.top() + (option.rect.height() - capDim) * 0.5, capDim, capDim);
             const QPainterPath capPath = Util::continuousRoundedRectPath(capRect, 5.0);
-            painter->setPen(QPen(m_isDark ? QColor(255, 255, 255, isSelected ? 64 : 34) : QColor(0, 0, 0, isSelected ? 42 : 22), 1.0));
-            painter->setBrush(m_isDark ? QColor(255, 255, 255, isSelected ? 30 : 14) : QColor(0, 0, 0, isSelected ? 18 : 9));
+            const QColor capBorder = isSelected
+                ? (m_isDark ? QColor(190, 224, 255, 96) : QColor(0, 122, 255, 82))
+                : (m_isDark ? QColor(255, 255, 255, 30) : QColor(0, 0, 0, 20));
+            const QColor capFill = isSelected
+                ? (m_isDark ? QColor(162, 210, 255, 38) : QColor(0, 122, 255, 24))
+                : (m_isDark ? QColor(255, 255, 255, 12) : QColor(0, 0, 0, 8));
+            const QColor capText = isSelected
+                ? (m_isDark ? QColor(255, 255, 255, 255) : QColor(0x00, 0x5E, 0xC4, 255))
+                : (m_isDark ? QColor(235, 240, 248, 145) : QColor(52, 56, 64, 140));
+            painter->setPen(QPen(capBorder, 1.0));
+            painter->setBrush(capFill);
             painter->drawPath(capPath);
 
             QFont capFont;
             capFont.setFamilies({QStringLiteral("Cascadia Mono"), QStringLiteral("Consolas"), QStringLiteral("Segoe UI Variable Text")});
             capFont.setPixelSize(isCompact ? 9 : 10);
-            capFont.setWeight(QFont::DemiBold);
+            capFont.setWeight(isSelected ? QFont::Bold : QFont::Normal);
             painter->setFont(capFont);
-            painter->setPen(m_isDark ? QColor(245, 245, 250, isSelected ? 245 : 175) : QColor(36, 36, 40, isSelected ? 235 : 165));
+            painter->setPen(capText);
             painter->drawText(capRect, Qt::AlignCenter, QString::number(index.row() + 1));
             rightLimit = static_cast<int>(capRect.left()) - 6;
         }
@@ -195,18 +204,21 @@ void IconOnlyDelegate::paint(QPainter* painter, const QStyleOptionViewItem& opti
             const bool showSub = !info.appName.isEmpty() && info.appName.compare(titleText, Qt::CaseInsensitive) != 0;
 
             const QColor titleColor = isSelected
-                ? (m_isDark ? QColor(0xF8, 0xF8, 0xFC, 255) : QColor(0x12, 0x12, 0x16, 255))
-                : (m_isDark ? QColor(245, 245, 250, 210) : QColor(24, 24, 28, 210));
+                ? (m_isDark ? QColor(255, 255, 255, 255) : QColor(15, 23, 42, 255))
+                : (m_isDark ? QColor(235, 240, 248, 206) : QColor(28, 32, 40, 212));
             const QColor matchColor = isSelected
-                ? (m_isDark ? QColor(0x64, 0xD2, 0xFF, 255) : QColor(0x00, 0x66, 0xD6, 255))
-                : (m_isDark ? QColor(0x5A, 0xC8, 0xFA, 255) : QColor(0x00, 0x7A, 0xFF, 255));
-            const QColor subColor = m_isDark ? QColor(235, 235, 245, 132) : QColor(60, 60, 67, 140);
+                ? (m_isDark ? QColor(0x7C, 0xC8, 0xFF, 255) : QColor(0x00, 0x5E, 0xC4, 255))
+                : (m_isDark ? QColor(0x64, 0xD2, 0xFF, 255) : QColor(0x00, 0x7A, 0xFF, 255));
+            const QColor subColor = isSelected
+                ? (m_isDark ? QColor(220, 234, 252, 186) : QColor(52, 66, 88, 210))
+                : (m_isDark ? QColor(205, 215, 230, 130) : QColor(72, 78, 90, 145));
 
             if (m_listTwoLine && showSub) {
                 QFont titleFont = uiFont;
-                titleFont.setPixelSize(m_listRowH >= 40 ? 13 : 12);
-                titleFont.setWeight(isSelected ? QFont::DemiBold : QFont::Medium);
-                const int titleH = m_listRowH >= 40 ? 20 : 17;
+                titleFont.setPixelSize(m_listRowH >= 40 ? 14 : 13);
+                // 避开 Microsoft YaHei UI 在 500/600 字重断层：选中态使用原生 Bold(700)，未选中态使用 Normal(400)
+                titleFont.setWeight(isSelected ? QFont::Bold : QFont::Normal);
+                const int titleH = m_listRowH >= 40 ? 21 : 18;
                 const int subH = m_listRowH >= 40 ? 16 : 14;
                 constexpr int lineGap = 1;
                 const int topPad = qMax(2, (option.rect.height() - titleH - subH - lineGap) / 2);
@@ -220,8 +232,8 @@ void IconOnlyDelegate::paint(QPainter* painter, const QStyleOptionViewItem& opti
                 drawHighlightedText(painter, subRect, info.appName, subFont, subColor, matchColor, m_searchQuery);
             } else {
                 QFont titleFont = uiFont;
-                titleFont.setPixelSize(m_listRowH >= 28 ? 12 : 11);
-                titleFont.setWeight(isSelected ? QFont::DemiBold : QFont::Medium);
+                titleFont.setPixelSize(m_listRowH >= 28 ? 13 : 12);
+                titleFont.setWeight(isSelected ? QFont::Bold : QFont::Normal);
                 if (!m_listTwoLine && showSub) {
                     const QFontMetrics titleFm(titleFont);
                     const int titleNaturalW = titleFm.horizontalAdvance(titleText);

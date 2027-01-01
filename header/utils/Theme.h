@@ -89,6 +89,13 @@ namespace Theme {
     inline QColor selectionStroke() { return isSwitcherDark() ? QColor(255, 255, 255, 105) : QColor(0, 122, 255, 82); }
     inline QColor selectionInnerHighlight() { return isSwitcherDark() ? QColor(255, 255, 255, 120) : QColor(255, 255, 255, 175); }
 
+    /// 紧凑列表选中态：macOS 26 Spotlight / Raycast 通透冷蓝液态玻璃选中条（与纯白/深墨标题形成 >10:1 超 AAA 对比度）
+    inline QColor listSelectionFillTop() { return isSwitcherDark() ? QColor(132, 198, 255, 66) : QColor(0, 122, 255, 38); }
+    inline QColor listSelectionFillBottom() { return isSwitcherDark() ? QColor(88, 162, 255, 40) : QColor(0, 122, 255, 22); }
+    inline QColor listSelectionStroke() { return isSwitcherDark() ? QColor(166, 214, 255, 92) : QColor(0, 122, 255, 76); }
+    inline QColor listSelectionInnerHighlight() { return isSwitcherDark() ? QColor(255, 255, 255, 68) : QColor(255, 255, 255, 165); }
+    inline QColor listSelectionAccentBar() { return isSwitcherDark() ? QColor(0x5A, 0xC8, 0xFA, 245) : QColor(0x00, 0x7A, 0xFF, 240); }
+
     // ---------- 舞台内凹光学井配色 ----------
     inline QColor stageEmptyText(bool dark) { return dark ? QColor(255, 255, 255, 145) : QColor(28, 28, 32, 140); }
     inline QColor stageEmptyText() { return stageEmptyText(isSwitcherDark()); }
