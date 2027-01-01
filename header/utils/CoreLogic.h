@@ -221,140 +221,175 @@ namespace CoreLogic {
         return merged;
     }
 
-    struct CompactListMetrics {
-        int colW = 340;
-        int rowH = 44;
-        int iconSize = 28;
-        bool twoLine = true;
+    struct PillCardGridMetrics {
+        int cardW = 228;
+        int cardH = 44;
+        int iconSize = 24;
         int cols = 1;
-        int rowsPerCol = 1;
-        int listW = 340;
+        int rows = 1;
+        int listW = 228;
         int listH = 44;
         int stageW = 0;
         int stageH = 0;
-        int panelW = 388;
+        int panelW = 276;
         int panelH = 120;
-        bool splitHorizontal = false;
     };
 
-    /// 计算零滚动自适应多列紧凑列表与预览舞台几何参数（单列三级行高压缩 -> 平衡多列全展示）
-    inline CompactListMetrics computeCompactListMetrics(
+    /// 计算中轴对称「上方 50% 大舞台 + 下方胶囊标题卡片」几何参数（全场景零滚动自适应）
+    inline PillCardGridMetrics computePillCardMetrics(
         int availW,
         int availH,
         int count,
         bool isIntegrated,
         int marginLR,
         int marginTop,
+        int cellLabelGap,
         bool searchVisible
     ) {
-        CompactListMetrics m;
+        PillCardGridMetrics m;
         if (availW <= 0 || availH <= 0)
             return m;
 
         const int effectiveCount = qMax(1, count);
-        const int searchExtraH = searchVisible ? 40 : 0;
-        const int footerH = 44;
-        const int chromeV = marginTop + footerH + 22;
+        const int searchExtraH = searchVisible ? 42 : 0;
         const int maxPanelW = qMax(300, availW - 48);
-        const int maxPanelH = qMax(260, availH - 48);
-        const int maxBodyH = qMax(180, maxPanelH - chromeV);
         const int maxInnerW = qMax(220, maxPanelW - marginLR * 2);
 
-        auto solveListFit = [&](int maxListW, int maxListH, int singleColW) {
-            maxListW = qMax(180, maxListW);
-            maxListH = qMax(88, maxListH);
-            if (effectiveCount * 44 <= maxListH) {
-                m.cols = 1;
-                m.rowsPerCol = effectiveCount;
-                m.rowH = 44;
-                m.iconSize = 28;
-                m.twoLine = true;
-                m.colW = qMin(singleColW, maxListW);
-            } else if (effectiveCount * 36 <= maxListH) {
-                m.cols = 1;
-                m.rowsPerCol = effectiveCount;
-                m.rowH = 36;
-                m.iconSize = 22;
-                m.twoLine = true;
-                m.colW = qMin(singleColW, maxListW);
-            } else if (effectiveCount * 28 <= maxListH) {
-                m.cols = 1;
-                m.rowsPerCol = effectiveCount;
-                m.rowH = 28;
-                m.iconSize = 18;
-                m.twoLine = false;
-                m.colW = qMin(singleColW, maxListW);
-            } else {
-                const int maxRows28 = qMax(1, maxListH / 28);
-                int cols = (effectiveCount + maxRows28 - 1) / maxRows28;
-                constexpr int kMinReadableColW = 190;
-                constexpr int kPrefMultiColW = 270;
-                if (cols * kMinReadableColW <= maxListW) {
-                    const int rowsPerCol = (effectiveCount + cols - 1) / cols;
-                    m.cols = cols;
-                    m.rowsPerCol = rowsPerCol;
-                    if (rowsPerCol * 32 <= maxListH) {
-                        m.rowH = 32;
-                        m.iconSize = 20;
-                    } else {
-                        m.rowH = 28;
-                        m.iconSize = 18;
-                    }
-                    m.twoLine = false;
-                    m.colW = qMin(kPrefMultiColW, maxListW / cols);
-                } else {
-                    m.cols = qMax(1, maxListW / 160);
-                    m.colW = qMax(140, maxListW / m.cols);
-                    m.rowsPerCol = (effectiveCount + m.cols - 1) / m.cols;
-                    m.rowH = qMax(22, maxListH / qMax(1, m.rowsPerCol));
-                    m.iconSize = qBound(14, m.rowH - 8, 18);
-                    m.twoLine = false;
-                }
+        auto solveForStageRatio = [&](double ratio) {
+            PillCardGridMetrics res;
+            if (isIntegrated) {
+                const int rawH = qMax(180, qRound(availH * ratio));
+                const int maxHByW = qMax(160, qRound(maxInnerW / 1.78));
+                res.stageH = qMin(rawH, maxHByW);
+                res.stageW = qMin(maxInnerW, qRound(res.stageH * 1.78));
             }
-            m.listW = m.cols * m.colW;
-            m.listH = m.rowsPerCol * m.rowH;
+            const int stageGap = res.stageH > 0 ? (res.stageH + 16) : 0;
+            const int chromeH = marginTop + searchExtraH + stageGap + cellLabelGap + 48;
+            const int availListH = qMax(44, availH - 48 - chromeH);
+            const int anchorW = (res.stageW > 0) ? res.stageW : qMin(maxInnerW, qBound(480, qRound(availW * 0.62), 1080));
+
+            bool fitted = false;
+            struct Tier { int cardH; int icon; };
+            constexpr Tier kTiers[3] = {{44, 24}, {36, 20}, {30, 18}};
+
+            const int baseCols = qBound(1, qRound(anchorW / 228.0), qMax(1, anchorW / 184));
+            const int maxCols = qMax(baseCols, maxInnerW / 168);
+
+            for (const auto& tier : kTiers) {
+                for (int c = baseCols; c <= maxCols; ++c) {
+                    const int useCols = qMin(c, effectiveCount);
+                    const int r = (effectiveCount + useCols - 1) / useCols;
+                    if (r * tier.cardH <= availListH) {
+                        res.cols = useCols;
+                        res.rows = r;
+                        res.cardH = tier.cardH;
+                        res.iconSize = tier.icon;
+                        fitted = true;
+                        break;
+                    }
+                }
+                if (fitted) break;
+            }
+
+            if (!fitted) {
+                res.cols = qMin(effectiveCount, qMax(1, maxCols));
+                res.rows = (effectiveCount + res.cols - 1) / res.cols;
+                res.cardH = qMax(26, availListH / qMax(1, res.rows));
+                res.iconSize = qBound(14, res.cardH - 12, 18);
+            }
+
+            const int maxCardW = qMax(120, maxInnerW / qMax(1, res.cols));
+            const int prefCardW = (res.cols == effectiveCount && effectiveCount <= 4)
+                ? qMin(240, maxCardW)
+                : qMin(256, qMax(anchorW, res.cols * 184) / qMax(1, res.cols));
+            res.cardW = qBound(qMin(160, maxCardW), prefCardW, maxCardW);
+            res.listW = res.cols * res.cardW;
+            res.listH = res.rows * res.cardH;
+            res.panelW = qMin(availW, qMax(res.listW, res.stageW) + marginLR * 2);
+            res.panelH = qMin(availH, chromeH + res.listH);
+            return res;
         };
 
-        if (isIntegrated && availW >= 900) {
-            m.splitHorizontal = true;
-            constexpr int gap = 18;
-            const int singleColW = qBound(290, qRound(availW * 0.23), 420);
-            // 与经典图标网格严格统一：以可用屏高 50% 为基准，宽按 1.78 (16:9) 推导（多列让渡底线 38%）
-            const int targetStageH = qMin(maxBodyH, qMax(200, qRound(availH * 0.50)));
-            const int desiredStageW = qMax(260, qRound(targetStageH * 1.78));
-            const int minStageW = qMin(desiredStageW, qMax(260, qRound(availH * 0.38 * 1.78)));
-            const int maxListH = qMax(120, maxBodyH - searchExtraH);
-
-            if (effectiveCount * 28 <= maxListH) {
-                solveListFit(qMin(singleColW, qMax(180, maxInnerW - minStageW - gap)), maxListH, singleColW);
-                m.stageW = qMax(240, qMin(desiredStageW, maxInnerW - m.listW - gap));
-            } else {
-                solveListFit(qMax(220, maxInnerW - minStageW - gap), maxListH, singleColW);
-                m.stageW = qMax(240, qMin(desiredStageW, maxInnerW - m.listW - gap));
+        m = solveForStageRatio(0.50);
+        if (isIntegrated && (m.rows > 2 || m.cardH < 44)) {
+            m = solveForStageRatio(0.38);
+            if (m.cardH <= 30 && m.rows > 4) {
+                m = solveForStageRatio(0.28);
             }
-
-            const int minStageH = qMin(maxBodyH, qMin(targetStageH, qMax(200, qRound(m.stageW / 1.78))));
-            const int leftColH = m.listH + searchExtraH;
-            const int bodyH = qBound(minStageH, leftColH, maxBodyH);
-            m.stageH = minStageH;
-            m.panelW = qMin(availW, marginLR * 2 + m.listW + gap + m.stageW);
-            m.panelH = qMin(availH, chromeV + bodyH);
-        } else {
-            m.splitHorizontal = false;
-            const int singleColW = qMin(maxInnerW, qBound(320, qRound(availW * 0.46), 540));
-            if (isIntegrated) {
-                m.stageW = qMin(maxInnerW, singleColW);
-                m.stageH = qBound(180, qRound(m.stageW / 1.72), qMax(180, qRound(availH * 0.40)));
-            }
-            const int stageExtraH = m.stageH > 0 ? (m.stageH + 14) : 0;
-            const int maxListH = qMax(100, maxBodyH - searchExtraH - stageExtraH);
-            solveListFit(maxInnerW, maxListH, singleColW);
-            if (isIntegrated) {
-                m.stageW = qMin(maxInnerW, qMax(m.stageW, m.listW));
-            }
-            m.panelW = qMin(availW, qMax(m.listW, m.stageW) + marginLR * 2);
-            m.panelH = qMin(availH, chromeV + searchExtraH + stageExtraH + m.listH);
         }
+        return m;
+    }
+
+    struct ThumbCardGridMetrics {
+        int cardW = 320;
+        int cardH = 220;
+        int headerH = 30;
+        int cols = 1;
+        int rows = 1;
+        int listW = 320;
+        int listH = 220;
+        int panelW = 368;
+        int panelH = 300;
+    };
+
+    /// 计算 macOS 26 同心实时缩略图卡片矩阵几何参数（最大化单卡可视面积、零滚动自适应）
+    inline ThumbCardGridMetrics computeThumbCardMetrics(
+        int availW,
+        int availH,
+        int count,
+        int marginLR,
+        int marginTop,
+        int cellLabelGap,
+        bool searchVisible
+    ) {
+        ThumbCardGridMetrics m;
+        if (availW <= 0 || availH <= 0)
+            return m;
+
+        const int effectiveCount = qMax(1, count);
+        const int searchExtraH = searchVisible ? 42 : 0;
+        const int maxPanelW = qMax(300, availW - 64);
+        const int maxInnerW = qMax(240, maxPanelW - marginLR * 2);
+        const int chromeH = marginTop + searchExtraH + cellLabelGap + 50;
+        const int maxInnerH = qMax(160, availH - 64 - chromeH);
+        const int maxCardW = qBound(260, qRound(availW * 0.28), 520);
+
+        const int maxTryCols = qMin(effectiveCount, effectiveCount > 40 ? 10 : 8);
+        double bestScore = -1.0;
+        bool found = false;
+
+        for (int c = 1; c <= maxTryCols; ++c) {
+            const int r = (effectiveCount + c - 1) / c;
+            const int wByCols = qMin(maxCardW, maxInnerW / c);
+            const int hByRows = maxInnerH / r;
+            if (found && (wByCols < 110 || hByRows < 80))
+                continue;
+
+            const int hdrH = (wByCols >= 190 && hByRows >= 130) ? 30 : 24;
+            const int availThumbH = qMax(40, hByRows - hdrH);
+            const int wByH = qRound(availThumbH * 1.68);
+            const int candW = qMax(100, qMin(wByCols, wByH));
+            const int candH = qMin(hByRows, hdrH + qMax(40, qRound(candW / 1.68)));
+
+            double score = static_cast<double>(candW) * static_cast<double>(candH);
+            if (c >= r)
+                score *= 1.04; // 偏好横向舒展的矩阵比例
+
+            if (score > bestScore) {
+                bestScore = score;
+                m.cols = c;
+                m.rows = r;
+                m.cardW = candW;
+                m.cardH = candH;
+                m.headerH = hdrH;
+                found = true;
+            }
+        }
+
+        m.listW = m.cols * m.cardW;
+        m.listH = m.rows * m.cardH;
+        m.panelW = qMin(availW, m.listW + marginLR * 2);
+        m.panelH = qMin(availH, chromeH + m.listH);
         return m;
     }
 

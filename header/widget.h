@@ -155,12 +155,12 @@ private:
     QRectF quickSearchRect;
     int hoveredQuickBtn = 0; // 0=无, 1=最小化/还原, 2=关闭, 3=搜索
 
-    // --- v4.0 / v4.1 布局模式、零滚动多列、即时搜索与入场淡入状态 ---
+    // --- v4.2 三态中轴对称布局、实时多路缩略图卡片、即时搜索与入场淡入状态 ---
     SwitcherLayout cachedLayout = LayoutGrid;
-    int listCols = 1;
-    int listRowsPerCol = 1;
-    bool listSplitHorizontal = false;
-    QRect listDividerRect;
+    int cardCols = 1;
+    int cardRows = 1;
+    int thumbCardHeaderH = 30;
+    QHash<HWND, HTHUMBNAIL> cardThumbnails;
     QList<WindowInfo> allWindows;
     QLineEdit* searchEdit = nullptr;
     bool searchMode = false;
@@ -186,6 +186,8 @@ private:
     int stageNudgeStep = 0;
     QTimer* thumbCoalesceTimer = nullptr;
     void updateStageThumbnailProperties();
+    void syncCardThumbnails();
+    void unregisterAllCardThumbnails();
 };
 
 #endif //WIN_SWITCHER_WIDGET_H

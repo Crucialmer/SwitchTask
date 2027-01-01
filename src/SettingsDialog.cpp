@@ -208,8 +208,9 @@ void SettingsDialog::setupUi() {
     auto* lblLayoutMode = new QLabel(QStringLiteral("切换器布局模式"), cardThumb);
     lblLayoutMode->setObjectName("label_dim");
     m_layoutSeg = new MacSegmentedControl({
-        QStringLiteral("经典图标网格 (推荐)"),
-        QStringLiteral("紧凑列表视图")
+        QStringLiteral("经典图标网格"),
+        QStringLiteral("胶囊卡片"),
+        QStringLiteral("缩略图卡片")
     }, cardThumb);
 
     layoutThumb->addLayout(headerThumbRow);
@@ -445,7 +446,7 @@ void SettingsDialog::setupUi() {
     });
 
     connect(m_layoutSeg, &MacSegmentedControl::currentIndexChanged, this, [](int index) {
-        CFG.setSwitcherLayout(index == 1 ? LayoutList : LayoutGrid);
+        CFG.setSwitcherLayout(static_cast<SwitcherLayout>(qBound(0, index, 2)));
     });
 
     connect(m_desktopScopeSeg, &MacSegmentedControl::currentIndexChanged, this, [](int index) {
@@ -564,7 +565,7 @@ void SettingsDialog::showEvent(QShowEvent* event) {
         const int themeIdx = (theme == ThemeAuto) ? 0 : ((theme == ThemeLight) ? 1 : 2);
         m_themeSeg->setCurrentIndex(themeIdx, false);
         m_thumbnailSeg->setCurrentIndex(static_cast<int>(CFG.getThumbnailMode()), false);
-        m_layoutSeg->setCurrentIndex(CFG.getSwitcherLayout() == LayoutList ? 1 : 0, false);
+        m_layoutSeg->setCurrentIndex(static_cast<int>(CFG.getSwitcherLayout()), false);
     }
 
     // 视觉美学自适应计算窗口高度，消除滚轮滚动

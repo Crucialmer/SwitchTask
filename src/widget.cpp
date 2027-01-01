@@ -253,7 +253,10 @@ Widget::~Widget() {
 bool Widget::event(QEvent* event) {
     if (event->type() == QEvent::DevicePixelRatioChange) {
         applyWindowContinuousRegion(hWnd(), QRectF(rect()), 24.0, devicePixelRatioF(), cachedTransparent);
-        updateStageThumbnailProperties();
+        if (cachedLayout == LayoutThumbCards)
+            syncCardThumbnails();
+        else
+            updateStageThumbnailProperties();
     }
     return QWidget::event(event);
 }
@@ -375,7 +378,26 @@ void Widget::keyPressEvent(QKeyEvent* event) {
             }
         }
     } else if (key == Qt::Key_Up || key == Qt::Key_Down) {
-        if (cachedLayout == LayoutList || searchMode) {
+        if (cachedLayout == LayoutPillCards || cachedLayout == LayoutThumbCards) {
+            if (cardRows > 1 && cardCols > 0 && lw && lw->count() > 0) {
+                const int cur = qMax(0, lw->currentRow());
+                const int n = lw->count();
+                int next = cur + (key == Qt::Key_Down ? cardCols : -cardCols);
+                if (next >= n) {
+                    next = cur % cardCols;
+                } else if (next < 0) {
+                    const int col = cur % cardCols;
+                    int target = (cardRows - 1) * cardCols + col;
+                    if (target >= n) target = n - 1;
+                    next = target;
+                }
+                lw->setCurrentRow(next);
+            } else {
+                cycleSelection(key == Qt::Key_Down);
+            }
+            return;
+        }
+        if (searchMode) {
             cycleSelection(key == Qt::Key_Down);
             return;
         }
@@ -388,21 +410,6 @@ void Widget::keyPressEvent(QKeyEvent* event) {
             QApplication::postEvent(lw, wheelEvent);
         }
     } else if (!searchMode && (key == Qt::Key_Left || key == Qt::Key_Right)) {
-        if (cachedLayout == LayoutList && listCols > 1 && listRowsPerCol > 0 && lw && lw->count() > 0) {
-            const int cur = qMax(0, lw->currentRow());
-            const int n = lw->count();
-            int next = cur + (key == Qt::Key_Right ? listRowsPerCol : -listRowsPerCol);
-            if (next >= n) {
-                next = (key == Qt::Key_Right) ? (cur % listRowsPerCol) : cur;
-            } else if (next < 0) {
-                const int rowInCol = cur % listRowsPerCol;
-                int target = (listCols - 1) * listRowsPerCol + rowInCol;
-                if (target >= n) target = n - 1;
-                next = target;
-            }
-            lw->setCurrentRow(next);
-            return;
-        }
         // 左右循环选择（完整处理而非仅边界）：钩子转发的合成事件直达本函数，
         // 不经过列表控件的原生光标移动，因此这里需要处理全部位置
         cycleSelection(key == Qt::Key_Right);
@@ -478,8 +485,8 @@ void Widget::showLabelForItem(QListWidgetItem* item) {
     if (text.isEmpty())
         text = Util::getFileDescription(info.exePath);
 
-    // macOS 风格：标题超出面板可用宽度时中部省略（…）；紧凑列表为左侧 [🔍]+计数胶囊与右侧 [−][×] 预留对称空间
-    const int sideReserve = (cachedLayout == LayoutList)
+    // macOS 风格：标题超出面板可用宽度时中部省略（…）；卡片模式为左侧 [🔍]+计数胶囊与右侧 [−][×] 预留对称空间
+    const int sideReserve = (cachedLayout != LayoutGrid)
         ? (this->width() >= 520 ? 210 : 140)
         : 32;
     const int maxTextWidth = qMax(40, this->width() - sideReserve);
@@ -489,14 +496,7 @@ void Widget::showLabelForItem(QListWidgetItem* item) {
 
     // macOS 核心规范：底部标题水平【绝对居中】，不随选中项左右跳动抖动！
     auto labelRect = ui->label->rect();
-    int footerAnchorY = lw->y() + lw->height();
-    if (cachedLayout == LayoutList) {
-        if (!stageRect.isEmpty())
-            footerAnchorY = qMax(footerAnchorY, stageRect.bottom() + 1);
-        if (!listDividerRect.isEmpty())
-            footerAnchorY = qMax(footerAnchorY, listDividerRect.bottom() + 1);
-    }
-    labelRect.moveTop(footerAnchorY + (cachedLayout == LayoutList ? 12 : kCellLabelGap));
+    labelRect.moveTop(lw->y() + lw->height() + kCellLabelGap);
     labelRect.moveLeft((this->width() - labelRect.width()) / 2);
 
     ui->label->move(labelRect.topLeft());
@@ -554,43 +554,26 @@ void Widget::setupLabelFont() {
 
 void Widget::applyLayoutModeToListWidget() {
     if (!lw) return;
-    if (cachedLayout == LayoutList) {
-        if (lw->viewMode() != QListView::ListMode)
-            lw->setViewMode(QListView::ListMode); // 仅在真正切换模式时调用，避免 Qt 将 gridSize 重置为 (-1,-1)
-        lw->setMovement(QListView::Static);
-        lw->setFlow(QListView::TopToBottom);
-        lw->setUniformItemSizes(false);
-        lw->setFrameShape(QFrame::NoFrame);
-        lw->setContentsMargins(0, 0, 0, 0);
-        lw->setSpacing(0);
-        lw->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-        lw->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-        lw->setStyleSheet(QStringLiteral(R"(
-            QListWidget {
-                background-color: transparent;
-                border: none;
-                outline: none;
-            }
-        )"));
-    } else {
-        if (lw->viewMode() != QListView::IconMode)
-            lw->setViewMode(QListView::IconMode);
-        lw->setMovement(QListView::Static);
-        lw->setFlow(QListView::LeftToRight);
-        lw->setUniformItemSizes(true);
-        lw->setResizeMode(QListView::Fixed);
-        lw->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-        lw->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-        lw->setStyleSheet(QStringLiteral(R"(
-            QListWidget {
-                background-color: transparent;
-                border: none;
-                outline: none;
-            }
-        )"));
-    }
+    if (lw->viewMode() != QListView::IconMode)
+        lw->setViewMode(QListView::IconMode); // 三种中轴对称模式统一使用 IconMode，避免重置 gridSize
+    lw->setMovement(QListView::Static);
+    lw->setFlow(QListView::LeftToRight);
+    lw->setUniformItemSizes(cachedLayout == LayoutGrid);
+    lw->setResizeMode(QListView::Fixed);
+    lw->setFrameShape(QFrame::NoFrame);
+    lw->setContentsMargins(0, 0, 0, 0);
+    lw->setSpacing(0);
+    lw->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    lw->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    lw->setStyleSheet(QStringLiteral(R"(
+        QListWidget {
+            background-color: transparent;
+            border: none;
+            outline: none;
+        }
+    )"));
     if (iconDelegate) {
-        iconDelegate->setListMode(cachedLayout == LayoutList);
+        iconDelegate->setLayoutMode(cachedLayout);
     }
 }
 
@@ -968,19 +951,6 @@ void Widget::paintEvent(QPaintEvent*) { // 不绘制会导致鼠标穿透背景
         }
     }
 
-    // 紧凑列表左右分栏 1px 渐隐毛玻璃竖线分隔器
-    if (cachedLayout == LayoutList && !listDividerRect.isEmpty()) {
-        QLinearGradient divGrad(listDividerRect.topLeft(), listDividerRect.bottomLeft());
-        const QColor midCol = cachedIsDark ? QColor(255, 255, 255, 28) : QColor(0, 0, 0, 24);
-        divGrad.setColorAt(0.0, Qt::transparent);
-        divGrad.setColorAt(0.12, midCol);
-        divGrad.setColorAt(0.88, midCol);
-        divGrad.setColorAt(1.0, Qt::transparent);
-        painter.setPen(Qt::NoPen);
-        painter.setBrush(divGrad);
-        painter.drawRect(listDividerRect);
-    }
-
     // 面板右下角 macOS 风格圆形玻璃微操作按钮（[−] 最小化/还原、[×] 关闭）
     if (!quickMinRect.isEmpty() && !quickCloseRect.isEmpty()) {
         auto paintQuickBtn = [&](const QRectF& r, int btnId, bool isClose) {
@@ -1061,51 +1031,80 @@ void Widget::paintEvent(QPaintEvent*) { // 不绘制会导致鼠标穿透背景
         painter.drawText(lw->geometry(), Qt::AlignCenter, QStringLiteral("未找到匹配的窗口 · 按 Esc 清空搜索"));
     }
 
-    // macOS 26 Liquid Glass 平滑滑动选中聚光透镜（网格保留经典婴儿蓝；紧凑列表使用 Spotlight 通透冷蓝玻璃 + 3px 亮蓝锚点）
+    // macOS 26 Liquid Glass 平滑滑动选中聚光透镜（三态专属美学：婴儿蓝超椭圆 / 冷蓝胶囊+锚点 / 同心聚焦卡片光环）
     if (!lensCurrentRect.isEmpty() && lw) {
         painter.save();
         painter.setClipRect(lw->geometry());
-        const bool isList = (cachedLayout == LayoutList);
-        const QRectF lensRect = lensCurrentRect.adjusted(1.5, (isList ? 1.0 : 1.5), -1.5, (isList ? -1.0 : -1.5));
-        const qreal listLensR = (lensRect.height() <= 30.0) ? 7.0 : 10.0;
-        const QPainterPath lensPath = isList
-            ? Util::continuousRoundedRectPath(lensRect, listLensR)
-            : Util::squirclePath(lensRect);
+        if (cachedLayout == LayoutThumbCards) {
+            const QRectF lensRect = lensCurrentRect.adjusted(5.0, 5.0, -5.0, -5.0);
+            const QPainterPath lensPath = Util::continuousRoundedRectPath(lensRect, 12.0);
+            QLinearGradient fillGrad(lensRect.topLeft(), lensRect.bottomLeft());
+            fillGrad.setColorAt(0.0, Theme::listSelectionFillTop());
+            fillGrad.setColorAt(1.0, Theme::listSelectionFillBottom());
+            painter.setPen(Qt::NoPen);
+            painter.setBrush(fillGrad);
+            painter.drawPath(lensPath);
 
-        QLinearGradient fillGrad(lensRect.topLeft(), lensRect.bottomLeft());
-        fillGrad.setColorAt(0.0, isList ? Theme::listSelectionFillTop() : Theme::selectionFillTop());
-        fillGrad.setColorAt(1.0, isList ? Theme::listSelectionFillBottom() : Theme::selectionFillBottom());
-        painter.setPen(Qt::NoPen);
-        painter.setBrush(fillGrad);
-        painter.drawPath(lensPath);
+            const QColor innerHi = Theme::listSelectionInnerHighlight();
+            if (innerHi.alpha() > 0) {
+                const QRectF innerRect = lensRect.adjusted(1.0, 1.0, -1.0, -1.0);
+                const QPainterPath innerPath = Util::continuousRoundedRectPath(innerRect, 11.0);
+                QLinearGradient highlightGrad(innerRect.topLeft(), QPointF(innerRect.left(), innerRect.top() + innerRect.height() * 0.25));
+                highlightGrad.setColorAt(0.0, innerHi);
+                highlightGrad.setColorAt(1.0, Qt::transparent);
+                painter.setPen(QPen(QBrush(highlightGrad), 1.2));
+                painter.setBrush(Qt::NoBrush);
+                painter.drawPath(innerPath);
+            }
 
-        const QColor innerHi = isList ? Theme::listSelectionInnerHighlight() : Theme::selectionInnerHighlight();
-        if (innerHi.alpha() > 0) {
-            const QRectF innerRect = lensRect.adjusted(1.0, 1.0, -1.0, -1.0);
-            const QPainterPath innerPath = isList
-                ? Util::continuousRoundedRectPath(innerRect, qMax<qreal>(4.0, listLensR - 1.0))
-                : Util::squirclePath(innerRect);
-            QLinearGradient highlightGrad(innerRect.topLeft(), QPointF(innerRect.left(), innerRect.top() + innerRect.height() * 0.42));
-            highlightGrad.setColorAt(0.0, innerHi);
-            highlightGrad.setColorAt(1.0, Qt::transparent);
-            painter.setPen(QPen(QBrush(highlightGrad), 1.2));
-            painter.setBrush(Qt::NoBrush);
-            painter.drawPath(innerPath);
-        }
-
-        const QColor strokeCol = isList ? Theme::listSelectionStroke() : Theme::selectionStroke();
-        if (strokeCol.alpha() > 0) {
-            painter.setPen(QPen(strokeCol, 1.0));
+            painter.setPen(QPen(Theme::listSelectionAccentBar(), 1.6));
             painter.setBrush(Qt::NoBrush);
             painter.drawPath(lensPath);
-        }
+        } else {
+            const bool isPill = (cachedLayout == LayoutPillCards);
+            const QRectF lensRect = isPill
+                ? lensCurrentRect.adjusted(3.0, 2.5, -3.0, -2.5)
+                : lensCurrentRect.adjusted(1.5, 1.5, -1.5, -1.5);
+            const qreal pillR = (lensRect.height() <= 32.0) ? 7.0 : 10.0;
+            const QPainterPath lensPath = isPill
+                ? Util::continuousRoundedRectPath(lensRect, pillR)
+                : Util::squirclePath(lensRect);
 
-        if (isList) {
-            const qreal barH = qBound<qreal>(10.0, lensRect.height() - 12.0, 18.0);
-            const QRectF barRect(lensRect.left() + 3.5, lensRect.center().y() - barH * 0.5, 3.0, barH);
+            QLinearGradient fillGrad(lensRect.topLeft(), lensRect.bottomLeft());
+            fillGrad.setColorAt(0.0, isPill ? Theme::listSelectionFillTop() : Theme::selectionFillTop());
+            fillGrad.setColorAt(1.0, isPill ? Theme::listSelectionFillBottom() : Theme::selectionFillBottom());
             painter.setPen(Qt::NoPen);
-            painter.setBrush(Theme::listSelectionAccentBar());
-            painter.drawRoundedRect(barRect, 1.5, 1.5);
+            painter.setBrush(fillGrad);
+            painter.drawPath(lensPath);
+
+            const QColor innerHi = isPill ? Theme::listSelectionInnerHighlight() : Theme::selectionInnerHighlight();
+            if (innerHi.alpha() > 0) {
+                const QRectF innerRect = lensRect.adjusted(1.0, 1.0, -1.0, -1.0);
+                const QPainterPath innerPath = isPill
+                    ? Util::continuousRoundedRectPath(innerRect, qMax<qreal>(4.0, pillR - 1.0))
+                    : Util::squirclePath(innerRect);
+                QLinearGradient highlightGrad(innerRect.topLeft(), QPointF(innerRect.left(), innerRect.top() + innerRect.height() * 0.42));
+                highlightGrad.setColorAt(0.0, innerHi);
+                highlightGrad.setColorAt(1.0, Qt::transparent);
+                painter.setPen(QPen(QBrush(highlightGrad), 1.2));
+                painter.setBrush(Qt::NoBrush);
+                painter.drawPath(innerPath);
+            }
+
+            const QColor strokeCol = isPill ? Theme::listSelectionStroke() : Theme::selectionStroke();
+            if (strokeCol.alpha() > 0) {
+                painter.setPen(QPen(strokeCol, 1.0));
+                painter.setBrush(Qt::NoBrush);
+                painter.drawPath(lensPath);
+            }
+
+            if (isPill) {
+                const qreal barH = qBound<qreal>(10.0, lensRect.height() - 12.0, 18.0);
+                const QRectF barRect(lensRect.left() + 3.5, lensRect.center().y() - barH * 0.5, 3.0, barH);
+                painter.setPen(Qt::NoPen);
+                painter.setBrush(Theme::listSelectionAccentBar());
+                painter.drawRoundedRect(barRect, 1.5, 1.5);
+            }
         }
         painter.restore();
     }
@@ -1296,10 +1295,11 @@ void Widget::populateListFromWindows(const QList<WindowInfo>& windows, QScreen* 
     }
 
     const QSize curGrid = lw->gridSize();
-    const QSize targetItemSize = (cachedLayout == LayoutList)
-        ? QSize(curGrid.isValid() ? qMax(180, curGrid.width()) : 340,
-                curGrid.isValid() ? qMax(22, curGrid.height()) : 44)
-        : (curGrid.isValid() ? curGrid : QSize(80, 80));
+    const QSize targetItemSize = (cachedLayout == LayoutPillCards)
+        ? (curGrid.isValid() ? curGrid : QSize(228, 44))
+        : (cachedLayout == LayoutThumbCards
+            ? (curGrid.isValid() ? curGrid : QSize(320, 220))
+            : (curGrid.isValid() ? curGrid : QSize(80, 80)));
 
     auto resolveIcon = [&](const WindowInfo& info) -> QIcon {
         QIcon icon;
@@ -1465,42 +1465,29 @@ void Widget::relayoutGeometry(QScreen* targetScreen) {
     const bool isIntegrated = (thumbMode == ThumbnailIntegrated);
     const int searchOffset = searchMode ? 42 : 0;
 
-    if (cachedLayout == LayoutList) {
+    if (cachedLayout == LayoutPillCards) {
+        unregisterAllCardThumbnails();
         const int layoutCount = lw->count();
-        const auto m = CoreLogic::computeCompactListMetrics(
+        const auto m = CoreLogic::computePillCardMetrics(
             availGeo.width(), availGeo.height(), layoutCount, isIntegrated,
-            ListWidgetMargin.left(), ListWidgetMargin.top(), searchMode
+            ListWidgetMargin.left(), ListWidgetMargin.top(), kCellLabelGap, searchMode
         );
-        listCols = m.cols;
-        listRowsPerCol = m.rowsPerCol;
-        listSplitHorizontal = m.splitHorizontal;
+        cardCols = m.cols;
+        cardRows = m.rows;
         itemsPerRow = m.cols;
 
         if (iconDelegate)
-            iconDelegate->setListDensity(m.colW, m.rowH, m.iconSize, m.twoLine);
+            iconDelegate->setPillCardMetrics(m.cardW, m.cardH, m.iconSize);
         lw->setIconSize({m.iconSize, m.iconSize});
 
-        const QSize cellSize(m.colW, m.rowH);
-        if (m.cols == 1) {
-            // 纯单列竖向模式：禁用换行与 gridSize，彻底杜绝 DPI 误差导致末行折列裁切或宽度卡死
-            lw->setWrapping(false);
-            lw->setResizeMode(QListView::Fixed);
-            lw->setGridSize(QSize());
-            for (int i = 0; i < lw->count(); ++i) {
-                if (auto* item = lw->item(i))
-                    item->setSizeHint(cellSize);
-            }
-            lw->setFixedSize(m.listW, m.listH + 2);
-        } else {
-            lw->setWrapping(true);
-            lw->setResizeMode(QListView::Adjust);
-            lw->setGridSize(cellSize);
-            for (int i = 0; i < lw->count(); ++i) {
-                if (auto* item = lw->item(i))
-                    item->setSizeHint(cellSize);
-            }
-            lw->setFixedSize(m.listW + 2, m.listH + 2);
+        const QSize cellSize(m.cardW, m.cardH);
+        lw->setWrapping(m.rows > 1);
+        lw->setGridSize(cellSize);
+        for (int i = 0; i < lw->count(); ++i) {
+            if (auto* item = lw->item(i))
+                item->setSizeHint(cellSize);
         }
+        lw->setFixedSize(m.listW + 2, m.listH + 2);
 
         QRect thisRect(0, 0, m.panelW, m.panelH);
         QPoint opticalCenter = availGeo.center();
@@ -1514,44 +1501,27 @@ void Widget::relayoutGeometry(QScreen* targetScreen) {
         this->setGeometry(thisRect);
         applyWindowContinuousRegion(hWnd(), QRectF(rect()), 24.0, devicePixelRatioF(), cachedTransparent);
 
-        const int bodyTop = ListWidgetMargin.top();
-        const int leftSearchH = searchMode ? 40 : 0;
-        if (m.splitHorizontal && isIntegrated) {
-            if (searchEdit && searchMode) {
-                searchEdit->setGeometry(ListWidgetMargin.left(), bodyTop, m.listW, 32);
-                searchEdit->show();
-            }
-            lw->move(ListWidgetMargin.left(), bodyTop + leftSearchH);
-
-            const int bodyH = qMax(m.listH + leftSearchH, m.stageH);
-            listDividerRect = QRect(ListWidgetMargin.left() + m.listW + 9, bodyTop + 4, 1, qMax(20, bodyH - 8));
-            const int stageY = bodyTop + (bodyH - m.stageH) / 2;
-            stageRect = QRect(ListWidgetMargin.left() + m.listW + 18, stageY, m.stageW, m.stageH);
-            updateStageThumbnailProperties();
-        } else {
-            listDividerRect = QRect();
-            if (searchEdit && searchMode) {
-                const int searchW = qBound(220, this->width() - 48, 420);
-                searchEdit->setGeometry((this->width() - searchW) / 2, bodyTop, searchW, 32);
-                searchEdit->show();
-            }
-            const int contentTop = bodyTop + leftSearchH;
-            if (isIntegrated && m.stageH > 0) {
-                const int stageX = (this->width() - m.stageW) / 2;
-                stageRect = QRect(stageX, contentTop, m.stageW, m.stageH);
-                lw->move((this->width() - m.listW) / 2, contentTop + m.stageH + 14);
-                updateStageThumbnailProperties();
-            } else {
-                if (stageThumbnail) {
-                    DwmUnregisterThumbnail(stageThumbnail);
-                    stageThumbnail = nullptr;
-                }
-                stageRect = QRect();
-                lw->move((this->width() - m.listW) / 2, contentTop);
-            }
+        if (searchEdit && searchMode) {
+            const int searchW = qBound(220, this->width() - 48, 420);
+            searchEdit->setGeometry((this->width() - searchW) / 2, ListWidgetMargin.top() - 4, searchW, 32);
+            searchEdit->show();
         }
 
-        lw->doItemsLayout(); // 强制同步排版完成后再计算选中聚光透镜矩形，防止坐标错位
+        const int stageGap = (isIntegrated && m.stageH > 0) ? (m.stageH + 16) : 0;
+        if (isIntegrated && m.stageH > 0) {
+            const int stageX = (this->width() - m.stageW) / 2;
+            stageRect = QRect(stageX, ListWidgetMargin.top() + searchOffset, m.stageW, m.stageH);
+            updateStageThumbnailProperties();
+        } else {
+            if (stageThumbnail) {
+                DwmUnregisterThumbnail(stageThumbnail);
+                stageThumbnail = nullptr;
+            }
+            stageRect = QRect();
+        }
+
+        lw->move((this->width() - lw->width()) / 2, ListWidgetMargin.top() + searchOffset + stageGap);
+        lw->doItemsLayout();
         showLabelForItem(lw->currentItem());
         updateSelectionLens(false);
         lw->viewport()->update();
@@ -1561,11 +1531,72 @@ void Widget::relayoutGeometry(QScreen* targetScreen) {
         return;
     }
 
+    if (cachedLayout == LayoutThumbCards) {
+        if (stageThumbnail) {
+            DwmUnregisterThumbnail(stageThumbnail);
+            stageThumbnail = nullptr;
+        }
+        stageTargetHwnd = nullptr;
+        stageRect = QRect();
+        if (popupWidget)
+            popupWidget->hidePopup();
+
+        const int layoutCount = lw->count();
+        const auto m = CoreLogic::computeThumbCardMetrics(
+            availGeo.width(), availGeo.height(), layoutCount,
+            ListWidgetMargin.left(), ListWidgetMargin.top(), kCellLabelGap, searchMode
+        );
+        cardCols = m.cols;
+        cardRows = m.rows;
+        thumbCardHeaderH = m.headerH;
+        itemsPerRow = m.cols;
+
+        if (iconDelegate)
+            iconDelegate->setThumbCardMetrics(m.cardW, m.cardH, m.headerH, cachedThumbMode != ThumbnailDisabled);
+        lw->setIconSize({44, 44});
+
+        const QSize cellSize(m.cardW, m.cardH);
+        lw->setWrapping(m.rows > 1);
+        lw->setGridSize(cellSize);
+        for (int i = 0; i < lw->count(); ++i) {
+            if (auto* item = lw->item(i))
+                item->setSizeHint(cellSize);
+        }
+        lw->setFixedSize(m.listW + 2, m.listH + 2);
+
+        QRect thisRect(0, 0, m.panelW, m.panelH);
+        QPoint opticalCenter = availGeo.center();
+        opticalCenter.setY(opticalCenter.y() - qRound(availGeo.height() * 0.045));
+        thisRect.moveCenter(opticalCenter);
+        if (thisRect.left() < availGeo.left()) thisRect.moveLeft(availGeo.left());
+        else if (thisRect.right() > availGeo.right()) thisRect.moveRight(availGeo.right());
+        if (thisRect.top() < availGeo.top()) thisRect.moveTop(availGeo.top());
+        else if (thisRect.bottom() > availGeo.bottom()) thisRect.moveBottom(availGeo.bottom());
+
+        this->setGeometry(thisRect);
+        applyWindowContinuousRegion(hWnd(), QRectF(rect()), 24.0, devicePixelRatioF(), cachedTransparent);
+
+        if (searchEdit && searchMode) {
+            const int searchW = qBound(220, this->width() - 48, 420);
+            searchEdit->setGeometry((this->width() - searchW) / 2, ListWidgetMargin.top() - 4, searchW, 32);
+            searchEdit->show();
+        }
+
+        lw->move((this->width() - lw->width()) / 2, ListWidgetMargin.top() + searchOffset);
+        lw->doItemsLayout();
+        showLabelForItem(lw->currentItem());
+        updateSelectionLens(false);
+        lw->viewport()->update();
+        if (this->isVisible())
+            syncCardThumbnails();
+        update();
+        return;
+    }
+
     // --- 经典图标网格模式 (LayoutGrid) ---
-    listDividerRect = QRect();
-    listSplitHorizontal = false;
-    listCols = 1;
-    listRowsPerCol = 1;
+    unregisterAllCardThumbnails();
+    cardCols = 1;
+    cardRows = 1;
     const int gridCount = (lw->count() > 0) ? lw->count() : qMax(1, allWindows.size());
     recomputeAdaptiveGrid(screen, gridCount);
 
@@ -1968,8 +1999,8 @@ bool Widget::eventFilter(QObject* watched, QEvent* event) {
     }
     if (watched == lw && event->type() == QEvent::Wheel) {
         auto* wheelEvent = static_cast<QWheelEvent*>(event);
-        if (cachedLayout == LayoutList) {
-            // 零滚动紧凑列表：滚轮顺滑切换选中行
+        if (cachedLayout == LayoutPillCards || cachedLayout == LayoutThumbCards) {
+            // 零滚动卡片模式：滚轮顺滑切换选中卡片
             const int dy = wheelEvent->angleDelta().y() != 0 ? wheelEvent->angleDelta().y() : wheelEvent->angleDelta().x();
             if (dy != 0)
                 cycleSelection(dy < 0);
@@ -2220,6 +2251,21 @@ void Widget::updateThumbnailForCurrentItemNow() {
         return;
     }
 
+    if (cachedLayout == LayoutThumbCards) {
+        if (stageNudgeTimer) stageNudgeTimer->stop();
+        if (stageThumbnail) {
+            DwmUnregisterThumbnail(stageThumbnail);
+            stageThumbnail = nullptr;
+        }
+        stageTargetHwnd = nullptr;
+        if (popupWidget)
+            popupWidget->hidePopup();
+        syncCardThumbnails();
+        update();
+        return;
+    }
+    unregisterAllCardThumbnails();
+
     auto* item = lw->currentItem();
     if (!item) {
         hideThumbnails();
@@ -2342,6 +2388,116 @@ void Widget::updateStageThumbnailProperties() {
     DwmUpdateThumbnailProperties(stageThumbnail, &props);
 }
 
+void Widget::syncCardThumbnails() {
+    if (!isVisible() || cachedLayout != LayoutThumbCards || cachedThumbMode == ThumbnailDisabled || !lw)
+        return;
+
+    QSet<HWND> activeHwnds;
+    activeHwnds.reserve(lw->count());
+    for (int i = 0; i < lw->count(); ++i) {
+        if (auto* item = lw->item(i)) {
+            const auto info = item->data(Qt::UserRole).value<WindowInfo>();
+            if (info.hwnd && IsWindow(info.hwnd))
+                activeHwnds.insert(info.hwnd);
+        }
+    }
+
+    // 清理已关闭或被搜索过滤掉的缩略图句柄，严格遵循微软 DWM 最佳实践
+    for (auto it = cardThumbnails.begin(); it != cardThumbnails.end();) {
+        if (!activeHwnds.contains(it.key()) || !IsWindow(it.key())) {
+            if (it.value())
+                DwmUnregisterThumbnail(it.value());
+            it = cardThumbnails.erase(it);
+        } else {
+            ++it;
+        }
+    }
+
+    const qreal dpr = devicePixelRatioF();
+    for (int i = 0; i < lw->count(); ++i) {
+        auto* item = lw->item(i);
+        if (!item) continue;
+        const auto info = item->data(Qt::UserRole).value<WindowInfo>();
+        if (!info.hwnd || !IsWindow(info.hwnd)) continue;
+
+        HTHUMBNAIL hThumb = cardThumbnails.value(info.hwnd, nullptr);
+        if (!hThumb) {
+            if (SUCCEEDED(DwmRegisterThumbnail(hWnd(), info.hwnd, &hThumb)) && hThumb) {
+                cardThumbnails.insert(info.hwnd, hThumb);
+            } else {
+                continue;
+            }
+        }
+
+        const QRect itemRect = lw->visualItemRect(item);
+        if (!itemRect.isValid()) continue;
+        const QRect cardRect(lw->viewport()->mapTo(this, itemRect.topLeft()), itemRect.size());
+        const QRect thumbWell = cardRect.adjusted(10, 5 + thumbCardHeaderH + 2, -10, -10).adjusted(2, 2, -2, -2);
+        if (thumbWell.width() <= 8 || thumbWell.height() <= 8) continue;
+
+        // 最小化窗口无实时内容，隐藏 DWM 流让 Delegate 居中显示高清兜底图标
+        if (info.isMinimized) {
+            DWM_THUMBNAIL_PROPERTIES props = {};
+            props.dwFlags = DWM_TNP_VISIBLE;
+            props.fVisible = FALSE;
+            DwmUpdateThumbnailProperties(hThumb, &props);
+            continue;
+        }
+
+        SIZE srcSize = {0, 0};
+        if (FAILED(DwmQueryThumbnailSourceSize(hThumb, &srcSize)) || srcSize.cx <= 0 || srcSize.cy <= 0) {
+            RECT rc{};
+            if (GetWindowRect(info.hwnd, &rc)) {
+                srcSize.cx = rc.right - rc.left;
+                srcSize.cy = rc.bottom - rc.top;
+            }
+        }
+        const RECT rcSource = Util::computeThumbnailSourceRect(info.hwnd, srcSize);
+        const LONG srcW = rcSource.right - rcSource.left;
+        const LONG srcH = rcSource.bottom - rcSource.top;
+
+        QRect fitRect = thumbWell;
+        if (srcW > 0 && srcH > 0) {
+            const double aspect = static_cast<double>(srcW) / static_cast<double>(srcH);
+            int targetW = thumbWell.width();
+            int targetH = qRound(targetW / aspect);
+            if (targetH > thumbWell.height()) {
+                targetH = thumbWell.height();
+                targetW = qRound(targetH * aspect);
+            }
+            const int x = thumbWell.left() + (thumbWell.width() - targetW) / 2;
+            const int y = thumbWell.top() + (thumbWell.height() - targetH) / 2;
+            fitRect = QRect(x, y, targetW, targetH);
+        }
+
+        RECT rcDest;
+        rcDest.left   = qRound(fitRect.left() * dpr);
+        rcDest.top    = qRound(fitRect.top() * dpr);
+        rcDest.right  = qRound((fitRect.left() + fitRect.width()) * dpr);
+        rcDest.bottom = qRound((fitRect.top() + fitRect.height()) * dpr);
+        if (rcDest.right <= rcDest.left || rcDest.bottom <= rcDest.top) continue;
+
+        DWM_THUMBNAIL_PROPERTIES props = {};
+        props.dwFlags = DWM_TNP_RECTDESTINATION | DWM_TNP_VISIBLE | DWM_TNP_OPACITY;
+        props.rcDestination = rcDest;
+        props.opacity = info.isOnOtherDesktop ? 215 : 255;
+        props.fVisible = TRUE;
+        if (srcW > 0 && srcH > 0) {
+            props.dwFlags |= DWM_TNP_RECTSOURCE;
+            props.rcSource = rcSource;
+        }
+        DwmUpdateThumbnailProperties(hThumb, &props);
+    }
+}
+
+void Widget::unregisterAllCardThumbnails() {
+    for (auto it = cardThumbnails.begin(); it != cardThumbnails.end(); ++it) {
+        if (it.value())
+            DwmUnregisterThumbnail(it.value());
+    }
+    cardThumbnails.clear();
+}
+
 void Widget::hideThumbnails() {
     if (stageNudgeTimer) stageNudgeTimer->stop();
     if (thumbCoalesceTimer) thumbCoalesceTimer->stop();
@@ -2351,4 +2507,5 @@ void Widget::hideThumbnails() {
         stageThumbnail = nullptr;
     }
     stageTargetHwnd = nullptr;
+    unregisterAllCardThumbnails();
 }

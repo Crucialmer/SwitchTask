@@ -40,8 +40,9 @@ enum SwitchBehavior {
 };
 
 enum SwitcherLayout {
-    LayoutGrid, // 0: 经典图标网格（默认）
-    LayoutList, // 1: 紧凑列表视图（alt-tab-macos 风格）
+    LayoutGrid,       // 0: 经典图标网格（默认）
+    LayoutPillCards,  // 1: 胶囊卡片视图（上方 50% 居中大舞台 + 下方对称胶囊标题卡）
+    LayoutThumbCards, // 2: 实时缩略图卡片矩阵（每张卡片内嵌独立 DWM GPU 实时画面）
 };
 
 enum VirtualDesktopScope {
@@ -148,14 +149,17 @@ public:
         return m_cachedExcludedProcesses;
     }
 
-    /// 切换器布局模式：`SwitcherLayout = grid / list`（默认 grid）
+    /// 切换器布局模式：`SwitcherLayout = grid / pills / cards`（兼容旧版 `list -> pills`；默认 `grid`）
     SwitcherLayout getSwitcherLayout() {
         ensureCache();
         return m_cachedLayout;
     }
 
     void setSwitcherLayout(SwitcherLayout layout) {
-        set("SwitcherLayout", layout == LayoutList ? QStringLiteral("list") : QStringLiteral("grid"));
+        QString val = QStringLiteral("grid");
+        if (layout == LayoutPillCards) val = QStringLiteral("pills");
+        else if (layout == LayoutThumbCards) val = QStringLiteral("cards");
+        set("SwitcherLayout", val);
     }
 
     /// 虚拟桌面窗口范围：`VirtualDesktopScope = current / all`（默认 current）
@@ -242,11 +246,13 @@ private:
         m_cachedExcludedProcesses = CoreLogic::parseExcludedProcesses(get("ExcludedProcesses", QString()).toString());
 
         const auto layoutRaw = get("SwitcherLayout", QStringLiteral("grid")).toString().trimmed().toLower();
-        if (layoutRaw == "list" || layoutRaw == "1")
-            m_cachedLayout = LayoutList;
+        if (layoutRaw == "pills" || layoutRaw == "pill" || layoutRaw == "list" || layoutRaw == "1")
+            m_cachedLayout = LayoutPillCards;
+        else if (layoutRaw == "cards" || layoutRaw == "card" || layoutRaw == "thumb" || layoutRaw == "thumbs" || layoutRaw == "2")
+            m_cachedLayout = LayoutThumbCards;
         else {
             if (!(layoutRaw == "grid" || layoutRaw == "0" || layoutRaw.isEmpty()))
-                qWarning() << "Invalid SwitcherLayout (expect grid/list), fallback to grid:" << layoutRaw;
+                qWarning() << "Invalid SwitcherLayout (expect grid/pills/cards), fallback to grid:" << layoutRaw;
             m_cachedLayout = LayoutGrid;
         }
 

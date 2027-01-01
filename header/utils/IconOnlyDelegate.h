@@ -5,18 +5,20 @@
 #include <QPainter>
 #include <QIcon>
 #include <QColor>
+#include "utils/ConfigManager.h"
 
-/// Icon Only / Compact List Mode for QListWidget — 悬停轻玻璃、1:1 锐利图标与双模式绘制（选中聚光透镜由 Widget 平滑滑动层统一承载）
+/// 三模式自绘 Delegate：经典图标网格 / 对称胶囊卡片 / 同心实时缩略图卡片（选中聚光透镜由 Widget 底层统一承载）
 class IconOnlyDelegate : public QStyledItemDelegate {
     QColor hoverColor;
     QColor hoverStrokeColor;
     bool m_isDark = true;
-    bool m_listMode = false;
-    int m_listColW = 340;
-    int m_listRowH = 44;
-    int m_listIconDim = 28;
-    bool m_listTwoLine = true;
+    SwitcherLayout m_layout = LayoutGrid;
+    int m_cardW = 228;
+    int m_cardH = 44;
+    int m_cardIconDim = 24;
+    int m_cardHeaderH = 30;
     int m_gridCell = 80;
+    bool m_thumbEnabled = true;
     QString m_searchQuery;
 
 public:
@@ -38,15 +40,21 @@ public:
         m_isDark = isDark;
     }
 
-    void setListMode(bool listMode) {
-        m_listMode = listMode;
+    void setLayoutMode(SwitcherLayout layout) {
+        m_layout = layout;
     }
 
-    void setListDensity(int colW, int rowH, int iconDim, bool twoLine) {
-        m_listColW = qMax(140, colW);
-        m_listRowH = qMax(22, rowH);
-        m_listIconDim = qMax(14, iconDim);
-        m_listTwoLine = twoLine;
+    void setPillCardMetrics(int cardW, int cardH, int iconDim) {
+        m_cardW = qMax(120, cardW);
+        m_cardH = qMax(26, cardH);
+        m_cardIconDim = qMax(14, iconDim);
+    }
+
+    void setThumbCardMetrics(int cardW, int cardH, int headerH, bool thumbEnabled) {
+        m_cardW = qMax(100, cardW);
+        m_cardH = qMax(80, cardH);
+        m_cardHeaderH = qMax(22, headerH);
+        m_thumbEnabled = thumbEnabled;
     }
 
     void setGridCellSize(int cell) {

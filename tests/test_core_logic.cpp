@@ -163,107 +163,94 @@ void testFindMatchSpans() {
     }
 }
 
-void testCompactListMetrics() {
-    // 1. 1080p 横屏 6 窗口：单列 44px 舒展双行，舞台与经典网格严格一致（50% 屏高 × 1.78）
+void testPillCardMetrics() {
+    // 1. 1080p 横屏 4 窗口：上方 50% 屏高舞台与经典网格严格一致，下方单行 4 枚对称胶囊卡
     {
-        const auto m = CoreLogic::computeCompactListMetrics(1920, 1032, 6, true, 24, 24, false);
-        CHECK(m.splitHorizontal);
-        CHECK(m.cols == 1 && m.rowH == 44 && m.twoLine);
+        const auto m = CoreLogic::computePillCardMetrics(1920, 1032, 4, true, 24, 24, 16, false);
         CHECK(m.stageH == 516 && m.stageW == 918);
-        CHECK(m.cols * m.rowsPerCol >= 6);
+        CHECK(m.cols == 4 && m.rows == 1);
+        CHECK(m.cardH == 44);
         CHECK(m.panelW <= 1920 && m.panelH <= 1032);
     }
-    // 1b. 2K 屏与 21:9 带鱼屏 8 窗口：按屏高 50% 驱动，与经典网格一致且带鱼屏不过宽
+    // 2. 1080p 12 / 24 / 50 窗口：全场景零滚动
+    for (int n : {12, 24, 50}) {
+        const auto m = CoreLogic::computePillCardMetrics(1920, 1032, n, true, 24, 24, 16, false);
+        CHECK(m.cols * m.rows >= n);
+        CHECK(m.panelW <= 1920 && m.panelH <= 1032);
+    }
+    // 3. 2K & 8K
     {
-        const auto m2k = CoreLogic::computeCompactListMetrics(2560, 1392, 8, true, 24, 24, false);
-        CHECK(m2k.splitHorizontal);
+        const auto m2k = CoreLogic::computePillCardMetrics(2560, 1392, 5, true, 24, 24, 16, false);
         CHECK(m2k.stageH == 696 && m2k.stageW == 1239);
+        CHECK(m2k.cols * m2k.rows >= 5);
         CHECK(m2k.panelW <= 2560 && m2k.panelH <= 1392);
 
-        const auto mUltra = CoreLogic::computeCompactListMetrics(3440, 1392, 8, true, 24, 24, false);
-        CHECK(mUltra.splitHorizontal);
-        CHECK(mUltra.stageH == 696 && mUltra.stageW == 1239);
-        CHECK(mUltra.panelW <= 3440 && mUltra.panelH <= 1392);
+        const auto m8k = CoreLogic::computePillCardMetrics(7680, 4200, 12, true, 24, 24, 16, true);
+        CHECK(m8k.stageH == 2100 && m8k.stageW == 3738);
+        CHECK(m8k.cols * m8k.rows >= 12);
+        CHECK(m8k.panelW <= 7680 && m8k.panelH <= 4200);
     }
-    // 1c. 1366×728 笔记本横屏不越界
+    // 4. 720×1200 竖屏窄屏
     {
-        const auto m = CoreLogic::computeCompactListMetrics(1366, 728, 8, true, 24, 24, false);
-        CHECK(m.splitHorizontal);
-        CHECK(m.cols * m.rowsPerCol >= 8);
-        CHECK(m.panelW <= 1366 && m.panelH <= 728);
-    }
-    // 2. 1080p 横屏 18 窗口：单列 44px 伸展全显示（零滚动）
-    {
-        const auto m = CoreLogic::computeCompactListMetrics(1920, 1032, 18, true, 24, 24, false);
-        CHECK(m.splitHorizontal);
-        CHECK(m.cols == 1 && m.rowH == 44 && m.twoLine);
-        CHECK(m.cols * m.rowsPerCol >= 18);
-        CHECK(m.panelW <= 1920 && m.panelH <= 1032);
-    }
-    // 3. 1080p 横屏 23 窗口：单列 36px 紧凑双行（零滚动）
-    {
-        const auto m = CoreLogic::computeCompactListMetrics(1920, 1032, 23, true, 24, 24, false);
-        CHECK(m.splitHorizontal);
-        CHECK(m.cols == 1 && m.rowH == 36 && m.twoLine);
-        CHECK(m.cols * m.rowsPerCol >= 23);
-        CHECK(m.panelW <= 1920 && m.panelH <= 1032);
-    }
-    // 4. 1080p 横屏 30 窗口：单列 28px 极简单行（零滚动）
-    {
-        const auto m = CoreLogic::computeCompactListMetrics(1920, 1032, 30, true, 24, 24, false);
-        CHECK(m.splitHorizontal);
-        CHECK(m.cols == 1 && m.rowH == 28 && !m.twoLine);
-        CHECK(m.cols * m.rowsPerCol >= 30);
-        CHECK(m.panelW <= 1920 && m.panelH <= 1032);
-    }
-    // 5. 1080p 横屏 50 窗口：自动多列零滚动
-    {
-        const auto m = CoreLogic::computeCompactListMetrics(1920, 1032, 50, true, 24, 24, false);
-        CHECK(m.splitHorizontal);
-        CHECK(m.cols >= 2 && !m.twoLine);
-        CHECK(m.cols * m.rowsPerCol >= 50);
-        CHECK(m.panelW <= 1920 && m.panelH <= 1032);
-    }
-    // 6. 1080p 横屏 90 窗口：极端多窗口零滚动
-    {
-        const auto m = CoreLogic::computeCompactListMetrics(1920, 1032, 90, true, 24, 24, true);
-        CHECK(m.cols >= 3);
-        CHECK(m.cols * m.rowsPerCol >= 90);
-        CHECK(m.panelW <= 1920 && m.panelH <= 1032);
-    }
-    // 7. 720×1200 窄屏竖向堆叠（零滚动）
-    {
-        const auto m = CoreLogic::computeCompactListMetrics(720, 1200, 12, true, 24, 24, false);
-        CHECK(!m.splitHorizontal);
-        CHECK(m.cols * m.rowsPerCol >= 12);
+        const auto m = CoreLogic::computePillCardMetrics(720, 1200, 12, true, 24, 24, 16, false);
+        CHECK(m.cols * m.rows >= 12);
         CHECK(m.panelW <= 720 && m.panelH <= 1200);
     }
-    // 8. 8K 超清屏 12 & 60 窗口（与经典网格 50% 屏高严格一致）
+    // 5. 搜索空结果守卫 & 禁用缩略图
     {
-        const auto m12 = CoreLogic::computeCompactListMetrics(7680, 4200, 12, true, 24, 24, true);
-        CHECK(m12.splitHorizontal && m12.cols == 1 && m12.rowH == 44);
-        CHECK(m12.stageH == 2100 && m12.stageW == 3738);
-        CHECK(m12.panelW <= 7680 && m12.panelH <= 4200);
+        const auto mEmpty = CoreLogic::computePillCardMetrics(1920, 1032, 0, true, 24, 24, 16, true);
+        CHECK(mEmpty.cols >= 1 && mEmpty.rows >= 1);
+        CHECK(mEmpty.panelH <= 1032);
 
-        const auto m60 = CoreLogic::computeCompactListMetrics(7680, 4200, 60, true, 24, 24, true);
-        CHECK(m60.splitHorizontal && m60.cols * m60.rowsPerCol >= 60);
-        CHECK(m60.panelW <= 7680 && m60.panelH <= 4200);
+        const auto mNoThumb = CoreLogic::computePillCardMetrics(1920, 1032, 16, false, 24, 24, 16, false);
+        CHECK(mNoThumb.stageW == 0 && mNoThumb.stageH == 0);
+        CHECK(mNoThumb.cols * mNoThumb.rows >= 16);
     }
-    // 9. 搜索无结果 count=0 守卫
+}
+
+void testThumbCardMetrics() {
+    // 1. 1080p 经典小规模布局
     {
-        const auto m = CoreLogic::computeCompactListMetrics(1920, 1032, 0, true, 24, 24, true);
-        CHECK(m.rowsPerCol >= 1);
-        CHECK(m.listH >= m.rowH);
-        CHECK(m.panelH <= 1032);
+        const auto m1 = CoreLogic::computeThumbCardMetrics(1920, 1032, 1, 24, 24, 16, false);
+        CHECK(m1.cols == 1 && m1.rows == 1);
+        CHECK(m1.panelW <= 1920 && m1.panelH <= 1032);
+
+        const auto m2 = CoreLogic::computeThumbCardMetrics(1920, 1032, 2, 24, 24, 16, false);
+        CHECK(m2.cols == 2 && m2.rows == 1);
+
+        const auto m4 = CoreLogic::computeThumbCardMetrics(1920, 1032, 4, 24, 24, 16, false);
+        CHECK(m4.cols == 2 && m4.rows == 2);
+
+        const auto m6 = CoreLogic::computeThumbCardMetrics(1920, 1032, 6, 24, 24, 16, false);
+        CHECK(m6.cols == 3 && m6.rows == 2);
     }
-    // 10. 关闭缩略图 40 窗口自动多列零滚动
-    {
-        const auto m = CoreLogic::computeCompactListMetrics(1920, 1032, 40, false, 24, 24, false);
-        CHECK(!m.splitHorizontal);
-        CHECK(m.stageW == 0 && m.stageH == 0);
-        CHECK(m.cols >= 2);
-        CHECK(m.cols * m.rowsPerCol >= 40);
+    // 2. 1080p 12 / 24 / 30 / 50 窗口：全场景零滚动且单卡保持可读
+    for (int n : {12, 24, 30, 50}) {
+        const auto m = CoreLogic::computeThumbCardMetrics(1920, 1032, n, 24, 24, 16, false);
+        CHECK(m.cols * m.rows >= n);
         CHECK(m.panelW <= 1920 && m.panelH <= 1032);
+        if (n <= 30) {
+            CHECK(m.cardW >= 140);
+        }
+    }
+    // 3. 2K / 4K / 8K / 720×1200 竖屏
+    {
+        const auto m2k = CoreLogic::computeThumbCardMetrics(2560, 1392, 9, 24, 24, 16, false);
+        CHECK(m2k.cols * m2k.rows >= 9 && m2k.panelW <= 2560 && m2k.panelH <= 1392);
+
+        const auto m4k = CoreLogic::computeThumbCardMetrics(3840, 2112, 16, 24, 24, 16, true);
+        CHECK(m4k.cols * m4k.rows >= 16 && m4k.panelW <= 3840 && m4k.panelH <= 2112);
+
+        const auto m8k = CoreLogic::computeThumbCardMetrics(7680, 4200, 16, 24, 24, 16, true);
+        CHECK(m8k.cols * m8k.rows >= 16 && m8k.panelW <= 7680 && m8k.panelH <= 4200);
+
+        const auto mPort = CoreLogic::computeThumbCardMetrics(720, 1200, 10, 24, 24, 16, false);
+        CHECK(mPort.cols * mPort.rows >= 10 && mPort.panelW <= 720 && mPort.panelH <= 1200);
+    }
+    // 4. 搜索空结果守卫
+    {
+        const auto mEmpty = CoreLogic::computeThumbCardMetrics(1920, 1032, 0, 24, 24, 16, true);
+        CHECK(mEmpty.cols >= 1 && mEmpty.rows >= 1 && mEmpty.panelH <= 1032);
     }
 }
 
@@ -279,7 +266,8 @@ int main(int argc, char* argv[]) {
     testExeBaseName();
     testMatchesWindowFilter();
     testFindMatchSpans();
-    testCompactListMetrics();
+    testPillCardMetrics();
+    testThumbCardMetrics();
 
     if (g_failures > 0) {
         qCritical() << "SwitchTaskTests failed:" << g_failures << "assertion(s).";
