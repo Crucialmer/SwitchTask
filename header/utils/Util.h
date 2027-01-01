@@ -53,6 +53,10 @@ namespace Util {
     QPainterPath continuousRoundedRectPath(const QRectF& rect, qreal radius);
     /// 检测 Windows 辅助功能/个性化「透明效果」是否开启（关闭时回退至高对比度实体表面，符合 macOS 26 HIG）
     bool isSystemTransparencyEnabled();
+    /// 检测 Windows 是否关闭「动画效果」（开启 Reduce Motion 时降级滑动/上浮过渡为即时反馈）
+    bool isSystemReduceMotionEnabled();
+    /// 检测当前是否处于全屏独占 Direct3D 应用/游戏状态（用于免打扰放行系统热键）
+    bool isFullscreenExclusiveActive();
     /// 唤醒目标窗口渲染管道（针对 Chrome/Edge/视频播放/全屏等 DirectComposition/MPO 场景，防后台冻结与黑屏）
     void nudgeWindowRendering(HWND hwnd);
     /// 计算去除 Win32 隐形缩放阴影边后的纯净 DWM 缩略图源区域（最小化或异常时回退全尺寸）

@@ -5,6 +5,7 @@
 #include <QApplication>
 #include <QDir>
 #include "ConfigManagerBase.h"
+#include "CoreLogic.h"
 
 // 注意：对于大量使用的类，header-only 模式会导致编译时间过长
 #define CFG ConfigManager::instance()
@@ -26,6 +27,16 @@ enum ThumbnailMode {
     ThumbnailPopup,      // 1: 悬浮卡片预览
     ThumbnailDisabled,   // 2: 关闭实时缩略图
     ThumbnailModeCount
+};
+
+enum GlassStyle {
+    GlassClear,  // 0: 通透 Clear（默认，高透折光质感）
+    GlassTinted, // 1: 轻雾 Tinted（macOS 26.1+ 高对比可读轻雾）
+};
+
+enum SwitchBehavior {
+    SwitchPinned,     // 0: 松开 Alt 保持驻留（默认）
+    SwitchReleaseAlt, // 1: 松开 Alt 立即切换（Ctrl+Alt+Tab 仍保持驻留）
 };
 
 class ConfigManager : public ConfigManagerBase {
@@ -91,6 +102,42 @@ public:
         set("thumbnail/mode", val);
     }
 
+    /// 液态玻璃通透度：`GlassStyle = clear / tinted`（默认 clear）
+    GlassStyle getGlassStyle() {
+        ensureCache();
+        return m_cachedGlassStyle;
+    }
+
+    void setGlassStyle(GlassStyle style) {
+        set("GlassStyle", style == GlassTinted ? QStringLiteral("tinted") : QStringLiteral("clear"));
+    }
+
+    /// Alt+Tab 切窗行为：`SwitchBehavior = pinned / release_alt`（默认 pinned 驻留）
+    SwitchBehavior getSwitchBehavior() {
+        ensureCache();
+        return m_cachedSwitchBehavior;
+    }
+
+    void setSwitchBehavior(SwitchBehavior behavior) {
+        set("SwitchBehavior", behavior == SwitchReleaseAlt ? QStringLiteral("release_alt") : QStringLiteral("pinned"));
+    }
+
+    /// 全屏独占应用（D3D 全屏游戏等）自动放行快捷键：`IgnoreFullscreenApps = true / false`（默认 true）
+    bool getIgnoreFullscreenApps() {
+        ensureCache();
+        return m_cachedIgnoreFullscreen;
+    }
+
+    void setIgnoreFullscreenApps(bool enabled) {
+        set("IgnoreFullscreenApps", enabled);
+    }
+
+    /// 自定义排除进程列表（逗号或分号分隔，如 `mstsc.exe, vmware.exe`）
+    QStringList getExcludedProcesses() {
+        ensureCache();
+        return m_cachedExcludedProcesses;
+    }
+
 protected:
     void onConfigMutated() override {
         m_cacheValid = false;
@@ -142,6 +189,27 @@ private:
                 qWarning() << "Invalid thumbnail/mode (expect integrated/popup/disabled), fallback to integrated:" << thumbRaw;
             m_cachedThumbMode = ThumbnailIntegrated;
         }
+
+        const auto glassRaw = get("GlassStyle", QStringLiteral("clear")).toString().trimmed().toLower();
+        if (glassRaw == "tinted" || glassRaw == "1")
+            m_cachedGlassStyle = GlassTinted;
+        else {
+            if (!(glassRaw == "clear" || glassRaw == "0" || glassRaw.isEmpty()))
+                qWarning() << "Invalid GlassStyle (expect clear/tinted), fallback to clear:" << glassRaw;
+            m_cachedGlassStyle = GlassClear;
+        }
+
+        const auto switchRaw = get("SwitchBehavior", QStringLiteral("pinned")).toString().trimmed().toLower();
+        if (switchRaw == "release_alt" || switchRaw == "release" || switchRaw == "1")
+            m_cachedSwitchBehavior = SwitchReleaseAlt;
+        else {
+            if (!(switchRaw == "pinned" || switchRaw == "0" || switchRaw.isEmpty()))
+                qWarning() << "Invalid SwitchBehavior (expect pinned/release_alt), fallback to pinned:" << switchRaw;
+            m_cachedSwitchBehavior = SwitchPinned;
+        }
+
+        m_cachedIgnoreFullscreen = get("IgnoreFullscreenApps", true).toBool();
+        m_cachedExcludedProcesses = CoreLogic::parseExcludedProcesses(get("ExcludedProcesses", QString()).toString());
     }
 
     bool m_cacheValid = false;
@@ -149,6 +217,10 @@ private:
     ThemeMode m_cachedTheme = ThemeAuto;
     ThemeMode m_cachedSwitcherTheme = ThemeDark;
     ThumbnailMode m_cachedThumbMode = ThumbnailIntegrated;
+    GlassStyle m_cachedGlassStyle = GlassClear;
+    SwitchBehavior m_cachedSwitchBehavior = SwitchPinned;
+    bool m_cachedIgnoreFullscreen = true;
+    QStringList m_cachedExcludedProcesses;
 };
 
 #endif //WIN_SWITCHER_CONFIGMANAGER_H

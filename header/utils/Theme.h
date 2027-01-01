@@ -54,17 +54,27 @@ namespace Theme {
         QGuiApplication::styleHints()->setColorScheme(Qt::ColorScheme::Unknown);
     }
 
-    /// 系统「透明效果」可用性（缓存并在 refreshSystemVisualSettings 时刷新；关闭时自动回退高对比实体表面）
+    /// 液态玻璃密度（macOS 26.1/26.2 HIG：Clear 通透 / Tinted 高可读轻雾）
+    inline bool isGlassTinted() {
+        return CFG.getGlassStyle() == GlassTinted;
+    }
+
+    /// 系统「透明效果」与「动画效果（Reduce Motion）」可用性（缓存并在 refreshSystemVisualSettings 时刷新）
     bool isTransparencyEnabled();
+    bool isReduceMotionEnabled();
     void refreshSystemVisualSettings();
 
     // ---------- 弹出任务窗口（Widget / ThumbnailPopupWidget）macOS 26 Liquid Glass 配色 ----------
-    inline QColor panelFill(bool dark, bool transparent) {
-        if (dark)
-            return transparent ? QColor(24, 26, 32, 196) : QColor(30, 32, 38, 248);
-        return transparent ? QColor(246, 248, 252, 206) : QColor(244, 246, 250, 250);
+    inline QColor panelFill(bool dark, bool transparent, bool tinted) {
+        if (dark) {
+            if (!transparent) return QColor(30, 32, 38, 248);
+            return tinted ? QColor(22, 24, 30, 232) : QColor(24, 26, 32, 192);
+        }
+        if (!transparent) return QColor(244, 246, 250, 250);
+        return tinted ? QColor(244, 246, 251, 238) : QColor(246, 248, 252, 200);
     }
-    inline QColor panelFill() { return panelFill(isSwitcherDark(), isTransparencyEnabled()); }
+    inline QColor panelFill(bool dark, bool transparent) { return panelFill(dark, transparent, isGlassTinted()); }
+    inline QColor panelFill() { return panelFill(isSwitcherDark(), isTransparencyEnabled(), isGlassTinted()); }
     inline QColor panelStroke() { return isSwitcherDark() ? QColor(255, 255, 255, 48) : QColor(0, 0, 0, 28); }
     inline QColor labelColor() { return isSwitcherDark() ? QColor(245, 245, 248) : QColor(24, 24, 28); }
 
@@ -93,8 +103,8 @@ namespace Theme {
     inline QColor dialogSecondaryText() { return isDark() ? QColor(0x9E, 0x9E, 0x9E) : QColor(0x7A, 0x7A, 0x7A); }
 
     // ---------- macOS 26 Liquid Glass 统一自绘原语（Widget / ThumbnailPopupWidget / 对话框复用） ----------
-    /// 绘制完整的 Liquid Glass 连续曲率玻璃主体（底色 + 光学纵深渐变 + 顶部内高光 + 全周折光斜边）
-    void paintLiquidGlassSurface(QPainter& painter, const QRectF& rect, qreal radius, bool dark, bool transparent);
+    /// 绘制完整的 Liquid Glass 连续曲率玻璃主体（底色 + 光学纵深渐变 + 动态镜面微光 + 顶部内高光 + 双轴折光斜边 + 外圈暗色分离线）
+    void paintLiquidGlassSurface(QPainter& painter, const QRectF& rect, qreal radius, bool dark, bool transparent, const QPointF* specularFocus = nullptr);
     /// 绘制同心内凹舞台光学井（含平滑悬停微光插值 hoverProgress ∈ [0, 1]）
     void paintLiquidGlassStageWell(QPainter& painter, const QRectF& stageBox, qreal radius, qreal hoverProgress, bool dark);
     /// 仅绘制 Liquid Glass 对话框/气泡顶部的精细内受光缘与折光微边（叠加在 QSS 圆角帧之上）

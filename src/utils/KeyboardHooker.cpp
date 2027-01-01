@@ -5,6 +5,10 @@
 #include <QLoggingCategory>
 #include <future>
 #include <memory>
+#include <mutex>
+#include <string>
+#include <unordered_set>
+#include "utils/ConfigManager.h"
 #include "utils/Util.h"
 #include "widget.h"
 
@@ -28,6 +32,47 @@ namespace {
     // 会在"条目被移除后自动改选"的语义下连续关闭用户并未选中的窗口——按住只关一个，松开再按关下一个。
     static bool s_wDown = false;
     static ULONGLONG s_wDownAt = 0; // 守卫激活时刻（超时自愈用）
+
+    // 排除进程列表（由 GUI 线程 reloadConfig 更新，空集合时经原子标志零锁短路）
+    std::mutex s_excludedMutex;
+    std::unordered_set<std::wstring> s_excludedProcesses;
+    std::atomic_bool s_hasExcludedProcesses{false};
+
+    bool shouldBypassForForeground() {
+        if (KeyboardHooker::s_ignoreFullscreen.load(std::memory_order_acquire) &&
+            Util::isFullscreenExclusiveActive()) {
+            return true;
+        }
+        if (!s_hasExcludedProcesses.load(std::memory_order_acquire))
+            return false;
+
+        HWND fg = GetForegroundWindow();
+        if (!fg) return false;
+        const QString fullPath = Util::getWindowProcessPath(fg);
+        if (fullPath.isEmpty()) return false;
+        const qsizetype slash = fullPath.lastIndexOf(QLatin1Char('\\'));
+        const QString fileName = (slash >= 0 ? fullPath.mid(slash + 1) : fullPath).toLower();
+        const std::wstring key = fileName.toStdWString();
+        std::lock_guard<std::mutex> lock(s_excludedMutex);
+        return s_excludedProcesses.contains(key);
+    }
+}
+
+void KeyboardHooker::reloadConfig() {
+    s_releaseAltSwitch.store(CFG.getSwitchBehavior() == SwitchReleaseAlt, std::memory_order_release);
+    s_ignoreFullscreen.store(CFG.getIgnoreFullscreenApps(), std::memory_order_release);
+    const QStringList list = CFG.getExcludedProcesses();
+    std::unordered_set<std::wstring> nextSet;
+    nextSet.reserve(static_cast<size_t>(list.size()));
+    for (const QString& item : list) {
+        nextSet.insert(item.toStdWString());
+    }
+    const bool hasAny = !nextSet.empty();
+    {
+        std::lock_guard<std::mutex> lock(s_excludedMutex);
+        s_excludedProcesses.swap(nextSet);
+    }
+    s_hasExcludedProcesses.store(hasAny, std::memory_order_release);
 }
 
 LRESULT CALLBACK keyboardProc(int nCode, WPARAM wParam, LPARAM lParam) {
@@ -85,11 +130,14 @@ LRESULT CALLBACK keyboardProc(int nCode, WPARAM wParam, LPARAM lParam) {
             if (isAltPressed && targetWidget) {
                 if (pKeyBoard->vkCode == VK_TAB) {
                     const bool isCtrlPressed = verifyModifier(s_ctrlDown, VK_CONTROL);
+                    if (!isPopupActive && shouldBypassForForeground()) {
+                        return CallNextHookEx(nullptr, nCode, wParam, lParam);
+                    }
                     if (isCtrlPressed) {
                         if (s_ctrlTabDown)
                             return 1; // 自动重复事件，忽略（只处理首次按下）
                         s_ctrlTabDown = true;
-                        // Ctrl+Alt+Tab：松手后切换器保持显示（pinned），Enter/点击确认，Esc 取消
+                        // Ctrl+Alt+Tab：无论何种模式，松手后切换器均保持显示（pinned），Enter/点击确认，Esc 取消
                         qCDebug(lcHook) << "Ctrl+Alt+Tab detected!";
                         Hooker::s_showRequestedAt.store(GetTickCount64(), std::memory_order_release);
                         QMetaObject::invokeMethod(targetWidget, "requestShowPinned", Qt::QueuedConnection);
@@ -106,16 +154,24 @@ LRESULT CALLBACK keyboardProc(int nCode, WPARAM wParam, LPARAM lParam) {
                         // 根治快速连按 Alt+Tab+Tab 时第二下 Tab 误重置列表并吃掉切换的竞态
                         QApplication::postEvent(targetWidget, new QKeyEvent(QEvent::KeyPress, Qt::Key_Tab, Qt::AltModifier | shiftModifier));
                     } else if (receiverHwnd != GetForegroundWindow()) { // not Foreground
-                        // 异步，防止阻塞；超过1s会导致被系统强制绕过，传递给下一个钩子
-                        // 方案A：Alt+Tab 也走 pinned 模式——松开 Alt 后切换器保持显示，Enter/空格/点击确认，Esc 取消
                         Hooker::s_showRequestedAt.store(nowMs, std::memory_order_release);
-                        QMetaObject::invokeMethod(targetWidget, "requestShowPinned", Qt::QueuedConnection);
+                        if (Hooker::s_releaseAltSwitch.load(std::memory_order_acquire)) {
+                            // 经典模式：松开 Alt 即刻切换至当前选中窗口
+                            Hooker::s_altGroupActive.store(true, std::memory_order_release);
+                            QMetaObject::invokeMethod(targetWidget, "requestShow", Qt::QueuedConnection);
+                        } else {
+                            // 默认方案A：松开 Alt 后切换器保持显示，Enter/空格/点击确认，Esc 取消
+                            QMetaObject::invokeMethod(targetWidget, "requestShowPinned", Qt::QueuedConnection);
+                        }
                     } else {
                         // 转发Alt+Tab给Widget
                         QApplication::postEvent(targetWidget, new QKeyEvent(QEvent::KeyPress, Qt::Key_Tab, Qt::AltModifier | shiftModifier)); // async
                     }
                     return 1; // 阻止事件传递
                 } else if (pKeyBoard->vkCode == VK_OEM_3) { // ~`
+                    if (!isPopupActive && shouldBypassForForeground()) {
+                        return CallNextHookEx(nullptr, nCode, wParam, lParam);
+                    }
                     qCDebug(lcHook) << "Alt+` detected!";
                     Hooker::s_altGroupActive.store(true, std::memory_order_release);
                     auto shiftModifier = verifyModifier(s_shiftDown, VK_SHIFT) ? Qt::ShiftModifier : Qt::NoModifier;
@@ -211,6 +267,7 @@ KeyboardHooker::KeyboardHooker(QWidget* _receiver) {
     }
     KeyboardHooker::receiver = _receiver;
     KeyboardHooker::s_receiverHwnd.store(reinterpret_cast<HWND>(_receiver->winId()), std::memory_order_release);
+    KeyboardHooker::reloadConfig();
 
     auto installedPromise = std::make_shared<std::promise<bool>>();
     auto installedFuture = installedPromise->get_future();

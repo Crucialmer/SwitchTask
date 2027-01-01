@@ -129,7 +129,7 @@ public:
     void setChecked(bool checked, bool animated = true) {
         if (m_checked == checked) return;
         m_checked = checked;
-        if (animated && isVisible()) {
+        if (animated && isVisible() && !Theme::isReduceMotionEnabled()) {
             m_anim->stop();
             m_anim->setStartValue(m_thumbProgress);
             m_anim->setEndValue(m_checked ? 1.0 : 0.0);
@@ -266,7 +266,7 @@ public:
         if (index < 0 || index >= m_items.size() || m_currentIndex == index) return;
         m_currentIndex = index;
 
-        if (animated && isVisible()) {
+        if (animated && isVisible() && !Theme::isReduceMotionEnabled()) {
             m_anim->stop();
             // 从当前实时动画位置无缝衔接，避免连点时滑块回跳
             m_anim->setStartValue(m_animPos);

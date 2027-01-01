@@ -940,6 +940,22 @@ namespace Util {
         return (rc != ERROR_SUCCESS) || (val != 0);
     }
 
+    bool isSystemReduceMotionEnabled() {
+        BOOL animEnabled = TRUE;
+        if (SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &animEnabled, 0)) {
+            return animEnabled == FALSE;
+        }
+        return false;
+    }
+
+    bool isFullscreenExclusiveActive() {
+        QUERY_USER_NOTIFICATION_STATE state = QUNS_ACCEPTS_NOTIFICATIONS;
+        if (SUCCEEDED(SHQueryUserNotificationState(&state))) {
+            return state == QUNS_RUNNING_D3D_FULL_SCREEN;
+        }
+        return false;
+    }
+
     /// Input: 需要物理坐标，不要用`QCursor::pos`（逻辑坐标），特别是开启了DPI缩放的情况下
     HWND topWindowFromPoint(const POINT& pos) {
         HWND hwnd = WindowFromPoint(pos);

@@ -294,12 +294,13 @@ void ThumbnailPopupWidget::updatePopupGeometry(const QRect& iconGlobalRect, QScr
 
     QRect targetGeo(x, y, cardW, cardH);
 
-    if (isVisible()) {
+    if (isVisible() && !Theme::isReduceMotionEnabled()) {
         m_posAnim->stop();
         m_posAnim->setStartValue(geometry());
         m_posAnim->setEndValue(targetGeo);
         m_posAnim->start();
     } else {
+        if (m_posAnim) m_posAnim->stop();
         setGeometry(targetGeo);
     }
 }
@@ -332,12 +333,13 @@ void ThumbnailPopupWidget::hideEvent(QHideEvent* event) {
 void ThumbnailPopupWidget::setHovered(bool hovered) {
     if (m_hovered == hovered) return;
     m_hovered = hovered;
-    if (m_hoverAnim && isVisible()) {
+    if (m_hoverAnim && isVisible() && !Theme::isReduceMotionEnabled()) {
         m_hoverAnim->stop();
         m_hoverAnim->setStartValue(m_hoverProgress);
         m_hoverAnim->setEndValue(m_hovered ? 1.0 : 0.0);
         m_hoverAnim->start();
     } else {
+        if (m_hoverAnim) m_hoverAnim->stop();
         m_hoverProgress = m_hovered ? 1.0 : 0.0;
         update();
     }

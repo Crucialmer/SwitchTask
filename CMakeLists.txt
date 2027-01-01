@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(SwitchTask VERSION 3.8.0) # SwitchTask v3.8 版本
+project(SwitchTask VERSION 3.9.0) # SwitchTask v3.9 版本
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -75,6 +75,7 @@ add_executable(${PROJECT_NAME} src/main.cpp
         header/utils/SystemTray.h
         header/utils/ConfigManager.h
         header/utils/ConfigManagerBase.h
+        header/utils/CoreLogic.h
         src/utils/Theme.cpp
         header/utils/Theme.h
         header/utils/MacTitleBar.h
@@ -134,3 +135,15 @@ if (MSVC)
             "/guard:cf"      # 链接期控制流安全检查
     )
 endif ()
+
+# 轻量纯逻辑回归测试（仅依赖 Qt::Core，CI 构建后自动运行 ctest）
+enable_testing()
+add_executable(SwitchTaskTests
+        tests/test_core_logic.cpp
+        header/utils/CoreLogic.h)
+target_include_directories(SwitchTaskTests PRIVATE header)
+target_link_libraries(SwitchTaskTests PRIVATE Qt::Core)
+if (MSVC)
+    target_compile_options(SwitchTaskTests PRIVATE /utf-8 /W4 /permissive-)
+endif ()
+add_test(NAME CoreLogicTests COMMAND SwitchTaskTests)

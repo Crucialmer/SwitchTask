@@ -242,9 +242,64 @@ void SettingsDialog::setupUi() {
         QStringLiteral("跟随系统")
     }, cardSwitcherTheme);
 
+    auto* lblGlassStyle = new QLabel(QStringLiteral("玻璃通透度（macOS 26.2 Liquid Glass）"), cardSwitcherTheme);
+    lblGlassStyle->setObjectName("label_dim");
+    m_glassStyleSeg = new MacSegmentedControl({
+        QStringLiteral("通透 Clear"),
+        QStringLiteral("轻雾 Tinted (高对比)")
+    }, cardSwitcherTheme);
+
     layoutSwitcherTheme->addLayout(headerSwitcherThemeRow);
     layoutSwitcherTheme->addWidget(m_switcherThemeSeg);
+    layoutSwitcherTheme->addWidget(lblGlassStyle);
+    layoutSwitcherTheme->addWidget(m_glassStyleSeg);
     contentLayout->addWidget(cardSwitcherTheme);
+
+    // 卡片 4.5：切窗手感与全屏免打扰
+    auto* cardBehavior = new QFrame(m_scrollContent);
+    cardBehavior->setObjectName("macCard");
+    auto* layoutBehavior = new QVBoxLayout(cardBehavior);
+    layoutBehavior->setContentsMargins(12, 8, 12, 8);
+    layoutBehavior->setSpacing(6);
+
+    auto* headerBehaviorRow = new QHBoxLayout();
+    headerBehaviorRow->setContentsMargins(0, 0, 0, 0);
+    headerBehaviorRow->setSpacing(10);
+
+    auto* badgeBehavior = new MacCategoryBadge(MacCategoryBadge::Window, QColor(0x34, 0xC7, 0x59), cardBehavior);
+    auto* textBehaviorLayout = new QVBoxLayout();
+    textBehaviorLayout->setContentsMargins(0, 0, 0, 0);
+    textBehaviorLayout->setSpacing(2);
+
+    auto* lblBehavior = new QLabel(QStringLiteral("交互与免打扰"), cardBehavior);
+    lblBehavior->setObjectName("label_section");
+    auto* descBehavior = new QLabel(QStringLiteral("选择 Alt+Tab 释放手感，并避免干扰全屏独占游戏"), cardBehavior);
+    descBehavior->setObjectName("label_dim");
+    descBehavior->setWordWrap(true);
+
+    textBehaviorLayout->addWidget(lblBehavior);
+    textBehaviorLayout->addWidget(descBehavior);
+    headerBehaviorRow->addWidget(badgeBehavior, 0, Qt::AlignVCenter);
+    headerBehaviorRow->addLayout(textBehaviorLayout, 1);
+
+    m_switchBehaviorSeg = new MacSegmentedControl({
+        QStringLiteral("松开保持驻留 (推荐)"),
+        QStringLiteral("松开立即切换")
+    }, cardBehavior);
+
+    auto* fullscreenRow = new QHBoxLayout();
+    fullscreenRow->setContentsMargins(0, 2, 0, 0);
+    fullscreenRow->setSpacing(10);
+    auto* lblFullscreen = new QLabel(QStringLiteral("全屏独占应用自动放行快捷键"), cardBehavior);
+    lblFullscreen->setObjectName("label_dim");
+    m_ignoreFullscreenSwitch = new MacToggleSwitch(cardBehavior);
+    fullscreenRow->addWidget(lblFullscreen, 1, Qt::AlignVCenter);
+    fullscreenRow->addWidget(m_ignoreFullscreenSwitch, 0, Qt::AlignVCenter);
+
+    layoutBehavior->addLayout(headerBehaviorRow);
+    layoutBehavior->addWidget(m_switchBehaviorSeg);
+    layoutBehavior->addLayout(fullscreenRow);
+    contentLayout->addWidget(cardBehavior);
 
     // 卡片 5：界面外观主题（仅作用于系统托盘右键弹出窗口）
     auto* cardTheme = new QFrame(m_scrollContent);
@@ -350,6 +405,18 @@ void SettingsDialog::setupUi() {
         CFG.setSwitcherThemeMode(mode);
     });
 
+    connect(m_glassStyleSeg, &MacSegmentedControl::currentIndexChanged, this, [](int index) {
+        CFG.setGlassStyle(index == 1 ? GlassTinted : GlassClear);
+    });
+
+    connect(m_switchBehaviorSeg, &MacSegmentedControl::currentIndexChanged, this, [](int index) {
+        CFG.setSwitchBehavior(index == 1 ? SwitchReleaseAlt : SwitchPinned);
+    });
+
+    connect(m_ignoreFullscreenSwitch, &MacToggleSwitch::toggled, this, [](bool checked) {
+        CFG.setIgnoreFullscreenApps(checked);
+    });
+
     connect(m_themeSeg, &MacSegmentedControl::currentIndexChanged, this, [](int index) {
         const ThemeMode mode = (index == 0) ? ThemeAuto : ((index == 1) ? ThemeLight : ThemeDark);
         CFG.setThemeMode(mode); // 仅作用于系统托盘右键弹出窗口（自动经 configEdited 实时刷新托盘菜单）
@@ -448,8 +515,11 @@ void SettingsDialog::showEvent(QShowEvent* event) {
         const QSignalBlocker b1(m_startupSwitch);
         const QSignalBlocker b2(m_monitorSeg);
         const QSignalBlocker b3(m_switcherThemeSeg);
-        const QSignalBlocker b4(m_themeSeg);
-        const QSignalBlocker b5(m_thumbnailSeg);
+        const QSignalBlocker b4(m_glassStyleSeg);
+        const QSignalBlocker b5(m_switchBehaviorSeg);
+        const QSignalBlocker b6(m_ignoreFullscreenSwitch);
+        const QSignalBlocker b7(m_themeSeg);
+        const QSignalBlocker b8(m_thumbnailSeg);
 
         m_startupSwitch->setChecked(Startup::isOn(), false);
         m_monitorSeg->setCurrentIndex(CFG.getDisplayMonitor() == MouseMonitor ? 0 : 1, false);
@@ -457,6 +527,9 @@ void SettingsDialog::showEvent(QShowEvent* event) {
         const auto switcherTheme = CFG.getSwitcherThemeMode();
         const int switcherIdx = (switcherTheme == ThemeDark) ? 0 : ((switcherTheme == ThemeLight) ? 1 : 2);
         m_switcherThemeSeg->setCurrentIndex(switcherIdx, false);
+        m_glassStyleSeg->setCurrentIndex(CFG.getGlassStyle() == GlassTinted ? 1 : 0, false);
+        m_switchBehaviorSeg->setCurrentIndex(CFG.getSwitchBehavior() == SwitchReleaseAlt ? 1 : 0, false);
+        m_ignoreFullscreenSwitch->setChecked(CFG.getIgnoreFullscreenApps(), false);
 
         const auto theme = CFG.getThemeMode();
         const int themeIdx = (theme == ThemeAuto) ? 0 : ((theme == ThemeLight) ? 1 : 2);

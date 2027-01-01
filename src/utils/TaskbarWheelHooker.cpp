@@ -7,6 +7,7 @@
 #include <memory>
 #include "utils/uiautomation.h"
 #include "utils/AppUtil.h"
+#include "utils/CoreLogic.h"
 #include "utils/Util.h"
 
 namespace {
@@ -118,13 +119,8 @@ void TaskbarWheelHooker::processWheelEvent(bool isUp, HWND topLevelHwnd) {
         int windows = 0;
         const auto Dash = QStringLiteral(" - ");
         if (auto dashIdx = name.lastIndexOf(Dash); dashIdx != -1) { // "Clash for Windows - 1 个运行窗口"
-            // 零堆内存分配极速解析前导数字（trimmed 跳过前导空格，遇到非数字即止）
-            const auto suffix = QStringView(name).sliced(dashIdx + Dash.size()).trimmed();
-            qsizetype numLen = 0;
-            while (numLen < suffix.size() && suffix.at(numLen).isDigit())
-                ++numLen;
-            if (numLen > 0)
-                windows = suffix.left(numLen).toInt();
+            // 复用 CoreLogic 纯逻辑解析前导数字（零堆分配，已纳入 CTest 回归测试）
+            windows = CoreLogic::parseTaskbarWindowCount(QStringView(name).sliced(dashIdx + Dash.size()));
             name.truncate(dashIdx);
         }
         auto exePath = AppUtil::getExePathFromAppIdOrName(appid, name);

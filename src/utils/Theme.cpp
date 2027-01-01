@@ -1,6 +1,7 @@
 #include "utils/Theme.h"
 #include "utils/Util.h"
 #include <QLinearGradient>
+#include <QRadialGradient>
 #include <QPainter>
 #include <QPainterPath>
 #include <QPen>
@@ -10,6 +11,8 @@ namespace Theme {
     namespace {
         bool g_transparencyInitialized = false;
         bool g_transparencyEnabled = true;
+        bool g_reduceMotionInitialized = false;
+        bool g_reduceMotionEnabled = false;
 
         QColor lerpColor(const QColor& a, const QColor& b, qreal t) {
             const qreal clamped = qBound(0.0, t, 1.0);
@@ -25,11 +28,11 @@ namespace Theme {
             const auto customFontFamily = CFG.get("menu/font_family", "").toString().trimmed();
             if (!customFontFamily.isEmpty()) {
                 if (customFontFamily.contains('\'') || customFontFamily.contains('"') || customFontFamily.contains(',')) {
-                    return customFontFamily + QStringLiteral(", 'Microsoft YaHei UI', 'Microsoft YaHei', sans-serif");
+                    return customFontFamily + QStringLiteral(", 'Segoe UI Variable Text', 'Microsoft YaHei UI', sans-serif");
                 }
-                return QStringLiteral("'%1', 'Microsoft YaHei UI', 'Microsoft YaHei', sans-serif").arg(customFontFamily);
+                return QStringLiteral("'%1', 'Segoe UI Variable Text', 'Microsoft YaHei UI', sans-serif").arg(customFontFamily);
             }
-            return QStringLiteral("'Microsoft YaHei UI', 'Microsoft YaHei', 'Segoe UI Variable Text', 'Segoe UI', -apple-system, sans-serif");
+            return QStringLiteral("'Segoe UI Variable Text', 'Segoe UI', 'Microsoft YaHei UI', 'Microsoft YaHei', sans-serif");
         }
     } // anonymous namespace
 
@@ -41,74 +44,119 @@ namespace Theme {
         return g_transparencyEnabled;
     }
 
+    bool isReduceMotionEnabled() {
+        if (!g_reduceMotionInitialized) {
+            g_reduceMotionEnabled = Util::isSystemReduceMotionEnabled();
+            g_reduceMotionInitialized = true;
+        }
+        return g_reduceMotionEnabled;
+    }
+
     void refreshSystemVisualSettings() {
         g_transparencyEnabled = Util::isSystemTransparencyEnabled();
         g_transparencyInitialized = true;
+        g_reduceMotionEnabled = Util::isSystemReduceMotionEnabled();
+        g_reduceMotionInitialized = true;
     }
 
-    void paintLiquidGlassSurface(QPainter& painter, const QRectF& rect, qreal radius, bool dark, bool transparent) {
+    void paintLiquidGlassSurface(QPainter& painter, const QRectF& rect, qreal radius, bool dark, bool transparent, const QPointF* specularFocus) {
         if (rect.width() <= 2.0 || rect.height() <= 2.0) return;
 
+        const bool tinted = isGlassTinted();
         const QRectF outerRect = rect.adjusted(0.5, 0.5, -0.5, -0.5);
         const QPainterPath panel = Util::continuousRoundedRectPath(outerRect, radius);
 
-        // 1. Liquid Glass 通透玻璃基底（系统关闭透明效果时自动提升至实体高对比度底色）
+        // 1. Liquid Glass 通透玻璃基底（Clear 通透 / Tinted 轻雾高对比 / 关闭透明效果回退实体表面）
         painter.setPen(Qt::NoPen);
-        painter.setBrush(panelFill(dark, transparent));
+        painter.setBrush(panelFill(dark, transparent, tinted));
         painter.drawPath(panel);
 
         // 2. 光学纵深漫反射层（顶部受光通透 -> 底部微妙沉降）
         {
             QLinearGradient shade(outerRect.topLeft(), outerRect.bottomLeft());
             if (dark) {
-                shade.setColorAt(0.0, QColor(255, 255, 255, 22));
+                shade.setColorAt(0.0, QColor(255, 255, 255, tinted ? 18 : 24));
                 shade.setColorAt(0.36, Qt::transparent);
                 shade.setColorAt(0.76, Qt::transparent);
-                shade.setColorAt(1.0, QColor(0, 0, 0, 32));
+                shade.setColorAt(1.0, QColor(0, 0, 0, tinted ? 26 : 36));
             } else {
-                shade.setColorAt(0.0, QColor(255, 255, 255, 105));
+                shade.setColorAt(0.0, QColor(255, 255, 255, tinted ? 86 : 112));
                 shade.setColorAt(0.40, QColor(255, 255, 255, 14));
                 shade.setColorAt(0.78, Qt::transparent);
-                shade.setColorAt(1.0, QColor(175, 188, 210, 32));
+                shade.setColorAt(1.0, QColor(175, 188, 210, tinted ? 24 : 34));
             }
             painter.setBrush(shade);
             painter.drawPath(panel);
         }
 
+        // 2.5 动态镜面流光（随当前聚焦透镜 / 光标位置柔和移动，赋予 Liquid Glass 真实光学反馈）
+        if (specularFocus && transparent && !isReduceMotionEnabled()) {
+            painter.save();
+            painter.setClipPath(panel);
+            const qreal glowRadius = qMax(180.0, outerRect.width() * 0.32);
+            const QPointF glintCenter(
+                qBound(outerRect.left() + 24.0, specularFocus->x(), outerRect.right() - 24.0),
+                qBound(outerRect.top(), specularFocus->y(), outerRect.bottom())
+            );
+            QRadialGradient glint(glintCenter, glowRadius);
+            if (dark) {
+                glint.setColorAt(0.0, QColor(178, 220, 255, tinted ? 20 : 28));
+                glint.setColorAt(0.45, QColor(162, 210, 255, 8));
+                glint.setColorAt(1.0, Qt::transparent);
+            } else {
+                glint.setColorAt(0.0, QColor(255, 255, 255, tinted ? 46 : 64));
+                glint.setColorAt(0.5, QColor(162, 210, 255, 14));
+                glint.setColorAt(1.0, Qt::transparent);
+            }
+            painter.setBrush(glint);
+            painter.drawPath(panel);
+            painter.restore();
+        }
+
         // 3. 顶部内切受光弧（模拟玻璃上缘弯曲折光高光）
+        const QRectF innerRect = rect.adjusted(1.5, 1.5, -1.5, -1.5);
+        const QPainterPath inner = Util::continuousRoundedRectPath(innerRect, qMax(2.0, radius - 1.0));
         {
-            const QRectF innerRect = rect.adjusted(1.5, 1.5, -1.5, -1.5);
-            const QPainterPath inner = Util::continuousRoundedRectPath(innerRect, qMax(2.0, radius - 1.0));
             QLinearGradient topCatch(0.0, innerRect.top(), 0.0, innerRect.top() + 14.0);
             if (dark) {
-                topCatch.setColorAt(0.0, QColor(255, 255, 255, 82));
+                topCatch.setColorAt(0.0, QColor(255, 255, 255, 84));
                 topCatch.setColorAt(0.45, QColor(255, 255, 255, 16));
                 topCatch.setColorAt(1.0, Qt::transparent);
             } else {
-                topCatch.setColorAt(0.0, QColor(255, 255, 255, 220));
-                topCatch.setColorAt(0.45, QColor(255, 255, 255, 55));
+                topCatch.setColorAt(0.0, QColor(255, 255, 255, 225));
+                topCatch.setColorAt(0.45, QColor(255, 255, 255, 58));
                 topCatch.setColorAt(1.0, Qt::transparent);
             }
-            painter.setPen(QPen(QBrush(topCatch), 1.25));
+            painter.setPen(QPen(QBrush(topCatch), 1.2));
             painter.setBrush(Qt::NoBrush);
             painter.drawPath(inner);
         }
 
-        // 4. 全周折光斜边（macOS 26 Liquid Glass 标志性双轴对角镜面描边：左上高光 -> 侧翼柔和 -> 右下微弱反射）
+        // 4. 内圈双轴对角镜面折光斜边（Prismatic Bevel）
         {
-            QLinearGradient bevel(outerRect.topLeft(), outerRect.bottomRight());
+            const QRectF bevelRect = rect.adjusted(1.0, 1.0, -1.0, -1.0);
+            const QPainterPath bevelPath = Util::continuousRoundedRectPath(bevelRect, qMax(2.0, radius - 0.5));
+            QLinearGradient bevel(bevelRect.topLeft(), bevelRect.bottomRight());
             if (dark) {
-                bevel.setColorAt(0.0, QColor(255, 255, 255, 96));
-                bevel.setColorAt(0.32, QColor(255, 255, 255, 36));
-                bevel.setColorAt(0.72, QColor(255, 255, 255, 22));
-                bevel.setColorAt(1.0, QColor(255, 255, 255, 48));
+                bevel.setColorAt(0.0, QColor(255, 255, 255, 92));
+                bevel.setColorAt(0.32, QColor(255, 255, 255, 34));
+                bevel.setColorAt(0.72, QColor(255, 255, 255, 20));
+                bevel.setColorAt(1.0, QColor(255, 255, 255, 44));
             } else {
-                bevel.setColorAt(0.0, QColor(255, 255, 255, 230));
-                bevel.setColorAt(0.34, QColor(0, 0, 0, 22));
-                bevel.setColorAt(0.72, QColor(0, 0, 0, 28));
-                bevel.setColorAt(1.0, QColor(255, 255, 255, 130));
+                bevel.setColorAt(0.0, QColor(255, 255, 255, 232));
+                bevel.setColorAt(0.34, QColor(255, 255, 255, 90));
+                bevel.setColorAt(0.72, QColor(0, 0, 0, 14));
+                bevel.setColorAt(1.0, QColor(255, 255, 255, 138));
             }
             painter.setPen(QPen(QBrush(bevel), 1.0));
+            painter.setBrush(Qt::NoBrush);
+            painter.drawPath(bevelPath);
+        }
+
+        // 5. 外圈极细暗色分离描边（Outer Dark Hairline：彻底解决深色玻璃叠在纯白网页上边缘发白糊开）
+        {
+            const QColor hairline = dark ? QColor(0, 0, 0, 118) : QColor(0, 0, 0, 32);
+            painter.setPen(QPen(hairline, 1.0));
             painter.setBrush(Qt::NoBrush);
             painter.drawPath(panel);
         }
@@ -177,13 +225,14 @@ namespace Theme {
     QString menuStyleSheet() {
         const bool dark = isMenuDark();
         const bool transparent = isTransparencyEnabled();
+        const bool tinted = isGlassTinted();
         auto css = [](const QColor& c) { return c.name(QColor::HexArgb); };
 
-        // macOS 26 Tahoe Liquid Glass 托盘浮岛菜单
+        // macOS 26.2 Tahoe Liquid Glass 托盘浮岛菜单（支持 Clear / Tinted 密度与外圈清晰分离边）
         const QColor bg = dark
-            ? (transparent ? QColor(26, 28, 34, 202) : QColor(32, 34, 40, 250))
-            : (transparent ? QColor(248, 249, 252, 210) : QColor(246, 247, 250, 250));
-        const QColor border = dark ? QColor(255, 255, 255, 46) : QColor(0, 0, 0, 28);
+            ? (transparent ? QColor(26, 28, 34, tinted ? 236 : 198) : QColor(32, 34, 40, 250))
+            : (transparent ? QColor(248, 249, 252, tinted ? 240 : 206) : QColor(246, 247, 250, 250));
+        const QColor border = dark ? QColor(255, 255, 255, 50) : QColor(0, 0, 0, 30);
         const QColor text = dark ? QColor(244, 244, 247) : QColor(24, 24, 28);
         const QColor disabled = dark ? QColor(255, 255, 255, 120) : QColor(0, 0, 0, 110);
         const QColor separator = dark ? QColor(255, 255, 255, 26) : QColor(0, 0, 0, 18);

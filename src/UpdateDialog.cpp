@@ -21,6 +21,7 @@
 #include "utils/MacTitleBar.h"
 #include "utils/MacToast.h"
 #include "utils/setWindowBlur.h"
+#include "utils/CoreLogic.h"
 #include "utils/Util.h"
 #include <QStyleOption>
 #include <QPainter>
@@ -514,8 +515,7 @@ void UpdateDialog::download(const QString& url, const QString& savePath) {
 }
 
 QString UpdateDialog::writeBat(const QString& sourceDir, const QString& targetDir) const {
-    static const QRegularExpression kUnsafeBatChars(QStringLiteral(R"([&|%^\"><\/\\])"));
-    if (archive.fileName.isEmpty() || archive.fileName.contains(QStringLiteral("..")) || kUnsafeBatChars.match(archive.fileName).hasMatch()) {
+    if (!CoreLogic::isSafeUpdaterFileName(archive.fileName)) {
         qWarning() << "#Unsafe archive fileName rejected:" << archive.fileName;
         return {};
     }
@@ -576,11 +576,7 @@ QString UpdateDialog::writeBat(const QString& sourceDir, const QString& targetDi
 }
 
 QVersionNumber UpdateDialog::normalizeVersion(const QString& ver) {
-    auto v = ver;
-    if (v.startsWith('v')) v.removeFirst();
-    while (v.count('.') > 2 && v.endsWith(".0")) // 移除多余的0，保留3位
-        v.chop(2);
-    return QVersionNumber::fromString(v);
+    return CoreLogic::normalizeVersionString(ver);
 }
 
 QString UpdateDialog::toLocalTime(const QString& isoTime) {

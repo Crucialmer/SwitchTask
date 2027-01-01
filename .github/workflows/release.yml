@@ -50,6 +50,12 @@ jobs:
       - name: Build
         run: cmake --build build --config Release --parallel
 
+      - name: Run unit tests (CTest)
+        shell: pwsh
+        run: |
+          $env:PATH = "$env:QT_ROOT_DIR\bin;$env:PATH"
+          ctest --test-dir build -C Release --output-on-failure
+
       - name: Locate exe
         id: exe
         shell: pwsh

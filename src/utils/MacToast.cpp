@@ -191,26 +191,30 @@ void MacToast::showEvent(QShowEvent* event) {
     }
     setStyleSheet(Theme::macDialogStyleSheet());
 
-    // macOS 26 通知浮岛入场：微距上浮滑入 + 平滑淡入
-    const QPoint targetPos = pos();
-    move(targetPos.x(), targetPos.y() + 12);
+    // macOS 26 通知浮岛入场：微距上浮滑入 + 平滑淡入（遵循系统 Reduce Motion 开关）
+    if (Theme::isReduceMotionEnabled()) {
+        setWindowOpacity(1.0);
+    } else {
+        const QPoint targetPos = pos();
+        move(targetPos.x(), targetPos.y() + 12);
 
-    auto* group = new QParallelAnimationGroup(this);
-    auto* opacityAnim = new QPropertyAnimation(this, "windowOpacity", group);
-    opacityAnim->setDuration(240);
-    opacityAnim->setStartValue(0.0);
-    opacityAnim->setEndValue(1.0);
-    opacityAnim->setEasingCurve(QEasingCurve::OutCubic);
+        auto* group = new QParallelAnimationGroup(this);
+        auto* opacityAnim = new QPropertyAnimation(this, "windowOpacity", group);
+        opacityAnim->setDuration(240);
+        opacityAnim->setStartValue(0.0);
+        opacityAnim->setEndValue(1.0);
+        opacityAnim->setEasingCurve(QEasingCurve::OutCubic);
 
-    auto* slideAnim = new QPropertyAnimation(this, "pos", group);
-    slideAnim->setDuration(260);
-    slideAnim->setStartValue(QPoint(targetPos.x(), targetPos.y() + 12));
-    slideAnim->setEndValue(targetPos);
-    slideAnim->setEasingCurve(QEasingCurve::OutCubic);
+        auto* slideAnim = new QPropertyAnimation(this, "pos", group);
+        slideAnim->setDuration(260);
+        slideAnim->setStartValue(QPoint(targetPos.x(), targetPos.y() + 12));
+        slideAnim->setEndValue(targetPos);
+        slideAnim->setEasingCurve(QEasingCurve::OutCubic);
 
-    group->addAnimation(opacityAnim);
-    group->addAnimation(slideAnim);
-    group->start(QAbstractAnimation::DeleteWhenStopped);
+        group->addAnimation(opacityAnim);
+        group->addAnimation(slideAnim);
+        group->start(QAbstractAnimation::DeleteWhenStopped);
+    }
 
     m_dismissTimer->start(m_durationMs);
 }
@@ -219,6 +223,10 @@ void MacToast::fadeOutAndClose() {
     if (m_closing) return;
     m_closing = true;
     m_dismissTimer->stop();
+    if (Theme::isReduceMotionEnabled()) {
+        deleteLater();
+        return;
+    }
     auto* anim = new QPropertyAnimation(this, "windowOpacity", this);
     anim->setDuration(240);
     anim->setStartValue(windowOpacity());

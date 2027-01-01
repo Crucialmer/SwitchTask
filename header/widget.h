@@ -95,6 +95,8 @@ private:
     void closeWindowByHwnd(HWND hwnd);
     /// Ctrl+W：关闭当前选中项对应的窗口（与中键单击等效）
     void closeCurrentItem();
+    /// 最小化/还原当前选中项对应的窗口（右下角 [−] 微按钮）
+    void toggleMinimizeCurrentItem();
     /// 循环选择（forward=true 下一个 / false 上一个）
     void cycleSelection(bool forward);
     /// 按窗口数与屏幕可用区动态计算自适应网格（支持多行让渡与关窗回弹恢复）
@@ -106,6 +108,7 @@ private:
     void reloadLabelFont();
     void setStageHovered(bool hovered);
     void updateSelectionLens(bool animate);
+    void updateQuickActionRects();
     void updateThumbnailForCurrentItem(bool coalesceHover = false);
     void updateThumbnailForCurrentItemNow();
     void scheduleStageNudge(HWND hwnd);
@@ -137,6 +140,9 @@ private:
     QRectF lensStartRect;
     QRectF lensTargetRect;
     QVariantAnimation* lensAnim = nullptr;
+    QRectF quickMinRect;
+    QRectF quickCloseRect;
+    int hoveredQuickBtn = 0; // 0=无, 1=最小化/还原, 2=关闭
 
     // --- 状态：替代原函数内 static（跨调用存活、存在悬垂/污染风险）---
     // rotateTaskbarWindowInGroup 状态

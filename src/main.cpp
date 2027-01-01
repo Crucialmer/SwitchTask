@@ -29,7 +29,8 @@ int main(int argc, char* argv[]) {
     QGuiApplication::setHighDpiScaleFactorRoundingPolicy(Qt::HighDpiScaleFactorRoundingPolicy::PassThrough);
 
     QApplication a(argc, argv);
-    QFont defaultAppFont("Microsoft YaHei UI");
+    QFont defaultAppFont;
+    defaultAppFont.setFamilies({"Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei"});
     defaultAppFont.setStyleHint(QFont::SansSerif);
     QApplication::setFont(defaultAppFont);
 #ifdef APP_VERSION
@@ -63,6 +64,9 @@ int main(int argc, char* argv[]) {
     });
 
     KeyboardHooker kbHooker(winSwitcher.get());
+    QObject::connect(&CFG, &ConfigManager::configEdited, &a, []() {
+        KeyboardHooker::reloadConfig();
+    });
     TaskbarWheelHooker tbHooker;
     QObject::connect(&tbHooker, &TaskbarWheelHooker::tabWheelEvent,
                      winSwitcher.get(), &Widget::rotateTaskbarWindowInGroup, Qt::QueuedConnection);

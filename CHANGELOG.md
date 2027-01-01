@@ -4,6 +4,30 @@
 
 ---
 
+## [v3.9] - 2027-01-01
+
+对标 **macOS 26.2 (Tahoe / Liquid Glass)** 最新设计规范与生产力交互体验，补齐双切窗模式、全屏免打扰与 CTest 纯逻辑回归测试。
+
+### 🎨 macOS 26.2 Liquid Glass 材质与动效精修
+
+- **新增「通透 Clear / 轻雾 Tinted」玻璃通透度选项（`GlassStyle`）**：在设置中心支持实时切换高透折光（Clear）与高对比轻雾（Tinted），同时作用于主切换器面板、悬浮预览卡片与托盘右键菜单。
+- **外圈暗色分离细线（Outer Dark Hairline）**：为 `Theme::paintLiquidGlassSurface` 补齐 macOS 原生外暗内亮双层边缘描边，彻底解决深色玻璃叠在纯白网页上边缘发白糊开的问题。
+- **动态镜面流光 + 弹簧物理透镜**：聚光透镜升级为 `125ms OutBack` 轻弹阻尼滑动曲线，并在玻璃表面叠加随当前焦点平滑移动的低饱和径向微光。
+- **遵循系统「动画效果（Reduce Motion）」无障碍开关**：自动探测 Windows `SPI_GETCLIENTAREAANIMATION`，关闭系统动画时将滑动透镜、舞台悬停微光、悬浮预览卡片、开关/分段控件与气泡通知切换为即时反馈。
+- **中英混排光学字体栈升级**：Windows 11 下西文/数字优先采用 `Segoe UI Variable Display / Text`，汉字自动回落 `Microsoft YaHei UI`，整体排版更接近 SF Pro + 苹方。
+
+### ⚡ 交互体验与免打扰升级
+
+- **双切窗手感模式（`SwitchBehavior`）**：默认保持「松开保持驻留 (`pinned`)」，新增「松开立即切换 (`release_alt`)」可选开关；无论哪种模式，`Ctrl+Alt+Tab` 始终固定驻留。
+- **全屏独占应用免打扰与排除进程列表**：默认启用 `SHQueryUserNotificationState` (`QUNS_RUNNING_D3D_FULL_SCREEN`) 自动放行全屏游戏 `Alt+Tab` / `Alt+`` `；同时支持在 `config.ini` 中配置 `ExcludedProcesses`（逗号/分号分隔进程名，空列表零锁零开销短路）。
+- **面板右下角圆形玻璃微操作按钮**：新增 `[−]`（最小化/还原）与 `[×]`（关闭）圆形微按钮（位于 DWM 缩略图合成层外、与底部标题垂直居中对齐且绝不重叠），悬停分别泛 Apple 琥珀暖光与红光。
+
+### 🧪 工程化与 CI 回归测试
+
+- **抽取纯逻辑核心 `CoreLogic.h` 并接入 CTest**：将任务栏窗口数解析、版本号归一化、更新包文件名安全校验、排除进程解析与自适应网格数学（含 1080×1920 竖屏与 8K 超清屏）纳入 `SwitchTaskTests`，在 GitHub Actions Release 工作流每次构建后自动运行 `ctest`。
+
+---
+
 ## [v3.8] - 2026-12-03
 
 深度稳定性加固与 **macOS 26 (Tahoe / Liquid Glass)** 设计美学及微交互全面精修。
