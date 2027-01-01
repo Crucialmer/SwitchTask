@@ -319,24 +319,24 @@ namespace CoreLogic {
             m.splitHorizontal = true;
             constexpr int gap = 18;
             const int singleColW = qBound(290, qRound(availW * 0.23), 420);
-            // 移除 860px 硬上限：让 1080p / 2K / 4K / 8K 紧凑列表同样拥有影院级大画幅预览舞台
-            const int desiredStageW = qMax(420, qRound(availW * 0.58));
-            const int minStageW = qMax(300, qRound(availW * 0.36));
+            // 与经典图标网格严格统一：以可用屏高 50% 为基准，宽按 1.78 (16:9) 推导（多列让渡底线 38%）
+            const int targetStageH = qMin(maxBodyH, qMax(200, qRound(availH * 0.50)));
+            const int desiredStageW = qMax(260, qRound(targetStageH * 1.78));
+            const int minStageW = qMin(desiredStageW, qMax(260, qRound(availH * 0.38 * 1.78)));
             const int maxListH = qMax(120, maxBodyH - searchExtraH);
 
             if (effectiveCount * 28 <= maxListH) {
-                solveListFit(qMin(singleColW, maxInnerW - minStageW - gap), maxListH, singleColW);
-                m.stageW = qMax(260, qMin(desiredStageW, maxInnerW - m.listW - gap));
+                solveListFit(qMin(singleColW, qMax(180, maxInnerW - minStageW - gap)), maxListH, singleColW);
+                m.stageW = qMax(240, qMin(desiredStageW, maxInnerW - m.listW - gap));
             } else {
                 solveListFit(qMax(220, maxInnerW - minStageW - gap), maxListH, singleColW);
                 m.stageW = qMax(240, qMin(desiredStageW, maxInnerW - m.listW - gap));
             }
 
+            const int minStageH = qMin(maxBodyH, qMin(targetStageH, qMax(200, qRound(m.stageW / 1.78))));
             const int leftColH = m.listH + searchExtraH;
-            const int cinemaH = qMin(qRound(availH * 0.64), qRound(m.stageW / 1.72));
-            const int minStageH = qMin(maxBodyH, qMax(280, cinemaH));
             const int bodyH = qBound(minStageH, leftColH, maxBodyH);
-            m.stageH = qMin(bodyH, qMax(minStageH, qRound(m.stageW * 0.78)));
+            m.stageH = minStageH;
             m.panelW = qMin(availW, marginLR * 2 + m.listW + gap + m.stageW);
             m.panelH = qMin(availH, chromeV + bodyH);
         } else {

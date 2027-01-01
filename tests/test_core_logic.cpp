@@ -164,21 +164,26 @@ void testFindMatchSpans() {
 }
 
 void testCompactListMetrics() {
-    // 1. 1080p 横屏 6 窗口：单列 44px 舒展双行 + 影院级大画幅右侧预览
+    // 1. 1080p 横屏 6 窗口：单列 44px 舒展双行，舞台与经典网格严格一致（50% 屏高 × 1.78）
     {
         const auto m = CoreLogic::computeCompactListMetrics(1920, 1032, 6, true, 24, 24, false);
         CHECK(m.splitHorizontal);
         CHECK(m.cols == 1 && m.rowH == 44 && m.twoLine);
-        CHECK(m.stageW >= 1000 && m.stageH >= 560);
+        CHECK(m.stageH == 516 && m.stageW == 918);
         CHECK(m.cols * m.rowsPerCol >= 6);
         CHECK(m.panelW <= 1920 && m.panelH <= 1032);
     }
-    // 1b. 2K 屏 8 窗口：无 860px 硬上限，画幅充分展开
+    // 1b. 2K 屏与 21:9 带鱼屏 8 窗口：按屏高 50% 驱动，与经典网格一致且带鱼屏不过宽
     {
-        const auto m = CoreLogic::computeCompactListMetrics(2560, 1392, 8, true, 24, 24, false);
-        CHECK(m.splitHorizontal);
-        CHECK(m.stageW >= 1400 && m.stageH >= 780);
-        CHECK(m.panelW <= 2560 && m.panelH <= 1392);
+        const auto m2k = CoreLogic::computeCompactListMetrics(2560, 1392, 8, true, 24, 24, false);
+        CHECK(m2k.splitHorizontal);
+        CHECK(m2k.stageH == 696 && m2k.stageW == 1239);
+        CHECK(m2k.panelW <= 2560 && m2k.panelH <= 1392);
+
+        const auto mUltra = CoreLogic::computeCompactListMetrics(3440, 1392, 8, true, 24, 24, false);
+        CHECK(mUltra.splitHorizontal);
+        CHECK(mUltra.stageH == 696 && mUltra.stageW == 1239);
+        CHECK(mUltra.panelW <= 3440 && mUltra.panelH <= 1392);
     }
     // 1c. 1366×728 笔记本横屏不越界
     {
@@ -233,11 +238,11 @@ void testCompactListMetrics() {
         CHECK(m.cols * m.rowsPerCol >= 12);
         CHECK(m.panelW <= 720 && m.panelH <= 1200);
     }
-    // 8. 8K 超清屏 12 & 60 窗口（确认无 860px 硬上限）
+    // 8. 8K 超清屏 12 & 60 窗口（与经典网格 50% 屏高严格一致）
     {
         const auto m12 = CoreLogic::computeCompactListMetrics(7680, 4200, 12, true, 24, 24, true);
         CHECK(m12.splitHorizontal && m12.cols == 1 && m12.rowH == 44);
-        CHECK(m12.stageW >= 3000);
+        CHECK(m12.stageH == 2100 && m12.stageW == 3738);
         CHECK(m12.panelW <= 7680 && m12.panelH <= 4200);
 
         const auto m60 = CoreLogic::computeCompactListMetrics(7680, 4200, 60, true, 24, 24, true);
