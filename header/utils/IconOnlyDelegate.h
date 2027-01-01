@@ -6,11 +6,12 @@
 #include <QIcon>
 #include <QColor>
 
-/// Icon Only Mode for QListWidget — 悬停轻玻璃与 1:1 锐利图标绘制（选中聚光透镜由 Widget 平滑滑动层统一承载）
+/// Icon Only / Compact List Mode for QListWidget — 悬停轻玻璃、1:1 锐利图标与双模式绘制（选中聚光透镜由 Widget 平滑滑动层统一承载）
 class IconOnlyDelegate : public QStyledItemDelegate {
     QColor hoverColor;
     QColor hoverStrokeColor;
     bool m_isDark = true;
+    bool m_listMode = false;
 
 public:
     explicit IconOnlyDelegate(QObject* parent,
@@ -29,6 +30,10 @@ public:
         hoverColor = hoverFill;
         hoverStrokeColor = hoverStroke;
         m_isDark = isDark;
+    }
+
+    void setListMode(bool listMode) {
+        m_listMode = listMode;
     }
 
     void paint(QPainter* painter, const QStyleOptionViewItem& option, const QModelIndex& index) const override;

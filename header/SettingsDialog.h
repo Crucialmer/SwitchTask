@@ -47,6 +47,8 @@ private:
     MacToggleSwitch* m_ignoreFullscreenSwitch = nullptr;
     MacSegmentedControl* m_themeSeg = nullptr;
     MacSegmentedControl* m_thumbnailSeg = nullptr;
+    MacSegmentedControl* m_layoutSeg = nullptr;
+    MacSegmentedControl* m_desktopScopeSeg = nullptr;
     QPushButton* m_editConfigBtn = nullptr;
     QPushButton* m_checkUpdateBtn = nullptr;
     QPushButton* m_doneBtn = nullptr;

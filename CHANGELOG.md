@@ -4,6 +4,34 @@
 
 ---
 
+## [v4.0] - 2027-01-01
+
+聚焦真实多窗口生产力体验与 100% 公共 Win32/COM/Qt6 稳定 API，新增 **Spotlight 即时搜索**、**紧凑列表视图**、**Windows 11 虚拟桌面感知** 与 **高精度圆角裁切与入场微动效**。
+
+### 🔍 Spotlight 风格即时搜索（Type-to-Filter）
+
+- **零冲突唤起**：弹窗可见时按 `/`、`Ctrl+F` 或点击面板左下角对称圆形玻璃微按钮 `[🔍]` 即可打开顶部胶囊搜索框（与右下角 `[−]`/`[×]` 形成视觉平衡）；关闭搜索时 Vim `H/J/K/L` 快捷键完全无冲突。
+- **钩子级搜索协作（`KeyboardHooker::s_searchActive`）**：搜索模式下自动放行字符、退格、左右光标、空格与中文输入法/剪贴板快捷键直达输入框，仅保留 `Tab`/`↑`/`↓` 导航、`Enter` 切换、`Ctrl+W` 关窗与 `Esc` 逐级退出（首按清空搜索并恢复完整列表，再按关闭切换器）。
+- **毫秒级多词过滤**：新增纯逻辑 `CoreLogic::matchesWindowFilter`，支持跨窗口标题 / 可执行文件名 / 应用名的多词不区分大小写实时筛选（基于弹窗快照零 Win32 重复枚举），无匹配时展示优雅空状态提示。
+
+### 📋 紧凑列表视图模式（`SwitcherLayout`）
+
+- **双布局自由切换**：受 `alt-tab-macos` 启发，在设置中心新增「经典图标网格 / 紧凑列表视图」选项（`SwitcherLayout = grid / list`，默认 `grid`）。
+- **横竖屏自适应分栏**：宽屏（`≥ 900px`）开启舞台集成时自动采用左侧紧凑列表（`28×28` 图标 + 标题 + 应用副标题 + 状态胶囊）与右侧 DWM 实时预览分栏；窄屏/竖屏自动回退上下堆叠，滚动时保持滑动聚光透镜精准贴合裁剪视口，并保留原生纵向滚轮滚动。
+
+### 🖥️ Windows 11 虚拟桌面（Spaces）感知（`VirtualDesktopScope`）
+
+- **跨桌面窗口可选枚举**：基于公开标准 COM 接口 `IVirtualDesktopManager`（`CLSID_VirtualDesktopManager`，栈局部生命周期零关闭竞态）与 `DWM_CLOAKED_SHELL` 过滤，支持在设置中心切换「仅当前桌面 / 显示所有桌面」（`VirtualDesktopScope = current / all`，默认 `current`），自动剔除挂起 UWP 与幽灵壳窗口。
+- **跨桌面视觉徽标与顺滑跳转**：跨桌面窗口在网格视图右下角呈现 Apple 蓝指示点、在底栏与列表行尾显示「跨桌面」液态玻璃胶囊；切换时自动调用 `SwitchToThisWindow(hwnd, TRUE)` 配合 `SetForegroundWindow` 触发 Windows Shell 桌面过渡。
+
+### ✨ 玻璃圆角精修、入场微动效与 CTest 扩展
+
+- **高精度三次贝塞尔 HRGN 采样**：`applyWindowContinuousRegion` 改为每角 24 段直接采样 Apple continuous corner 贝塞尔曲线（严格对齐 `e=1.20r, k=0.32e`），消除 100%–400% DPI 下的折线棱角。
+- **轻盈入场淡入**：弹窗首次显现时叠加 `70ms OutCubic` 微淡入过渡（严格遵循系统「动画效果 / Reduce Motion」无障碍开关）。
+- **纯逻辑单元测试扩展**：`CoreLogic.h` 新增 `extractExeBaseName`、`matchesWindowFilter`、`computeCompactListMetrics` 并在 `tests/test_core_logic.cpp` 中补齐完整回归用例（覆盖空串、中文 Unicode、多词跨字段、1080p 分栏、窄屏堆叠、8K 与搜索空结果守卫）。
+
+---
+
 ## [v3.9] - 2027-01-01
 
 对标 **macOS 26.2 (Tahoe / Liquid Glass)** 最新设计规范与生产力交互体验，补齐双切窗模式、全屏免打扰与 CTest 纯逻辑回归测试。

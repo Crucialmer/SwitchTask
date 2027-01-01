@@ -23,7 +23,9 @@
 
 ### 1. `Alt+Tab`：在窗口间切换
 
-- 按住 `Shift` 反向切换；选中项呈 **macOS 26.2 液态玻璃聚光透镜弹簧滑动高亮**（`125ms OutBack` + 动态镜面流光，遵循系统「动画效果」开关），已最小化窗口辅以状态微点与胶囊提示
+- 按住 `Shift` 反向切换；选中项呈 **macOS 26.2 液态玻璃聚光透镜弹簧滑动高亮**（`125ms OutBack` + 动态镜面流光 + `70ms` 入场微淡入，遵循系统「动画效果」开关），已最小化/跨桌面窗口辅以状态微点与胶囊提示
+- 支持 **Spotlight 即时搜索**（`/`、`Ctrl+F` 或左下角 `[🔍]` 微按钮）：多词不区分大小写实时筛选窗口标题与进程名，支持中文输入法，`Esc` 首按清空搜索、再按收起
+- 支持 **双布局模式**：经典图标网格（默认）与 **紧凑列表视图**（`alt-tab-macos` 风格，宽屏左列右预览分栏），以及可选 **Windows 11 虚拟桌面感知**（显示所有桌面窗口并一键跨桌面切换）
 - 支持双切窗模式：默认松开 `Alt` 后切换器保持常驻显示（鼠标单击图标、点击预览画面、`Enter`/空格确认，右下角 `[−]`/`[×]` 玻璃微按钮快捷最小化/关闭）；可在设置中切换为「松开立即切换」
 - `Ctrl`+`Alt`+`Tab`：无论何种模式均固定保持驻留显示（拦截系统固定切换器）
 - 每个窗口独立一项，按各自**最近使用**排序；底部实时显示选中窗口的完整标题（超长智能中部省略）
@@ -187,14 +189,16 @@ font_family = "Microsoft YaHei UI"
 font_size = 13
 font_weight = bold
 
-; 弹出任务窗口颜色、玻璃通透度、切窗手感、免打扰与多显示器
-SwitcherThemeMode = dark  ; 弹出任务窗口颜色: dark 深色 (默认) / light 浅色 / auto 跟随系统
-GlassStyle = clear        ; 液态玻璃通透度: clear 通透 (默认) / tinted 高对比轻雾
-SwitchBehavior = pinned   ; Alt+Tab 释放行为: pinned 保持驻留 (默认) / release_alt 松开立即切换
+; 弹出任务窗口颜色、玻璃通透度、布局模式、虚拟桌面范围、切窗手感、免打扰与多显示器
+SwitcherThemeMode = dark    ; 弹出任务窗口颜色: dark 深色 (默认) / light 浅色 / auto 跟随系统
+GlassStyle = clear          ; 液态玻璃通透度: clear 通透 (默认) / tinted 高对比轻雾
+SwitcherLayout = grid       ; 切换器布局模式: grid 经典图标网格 (默认) / list 紧凑列表视图
+VirtualDesktopScope = current ; 虚拟桌面窗口范围: current 仅当前桌面 (默认) / all 显示所有桌面
+SwitchBehavior = pinned     ; Alt+Tab 释放行为: pinned 保持驻留 (默认) / release_alt 松开立即切换
 IgnoreFullscreenApps = true ; 全屏独占应用（游戏等）自动放行快捷键
-ExcludedProcesses =       ; 排除进程名列表（逗号或分号分隔，如 mstsc.exe, vmware.exe）
-ThemeMode = auto          ; 仅作用于托盘右键弹出窗口: auto 跟随系统 (默认) / light 浅色 / dark 深色
-DisplayMonitor = 1        ; 0 主屏幕 / 1 跟随鼠标所在屏幕 (默认)
+ExcludedProcesses =         ; 排除进程名列表（逗号或分号分隔，如 mstsc.exe, vmware.exe）
+ThemeMode = auto            ; 仅作用于托盘右键弹出窗口: auto 跟随系统 (默认) / light 浅色 / dark 深色
+DisplayMonitor = 1          ; 0 主屏幕 / 1 跟随鼠标所在屏幕 (默认)
 ```
 
 ---

@@ -39,6 +39,16 @@ enum SwitchBehavior {
     SwitchReleaseAlt, // 1: 松开 Alt 立即切换（Ctrl+Alt+Tab 仍保持驻留）
 };
 
+enum SwitcherLayout {
+    LayoutGrid, // 0: 经典图标网格（默认）
+    LayoutList, // 1: 紧凑列表视图（alt-tab-macos 风格）
+};
+
+enum VirtualDesktopScope {
+    CurrentDesktopOnly, // 0: 仅当前虚拟桌面（默认）
+    AllDesktops,        // 1: 显示所有虚拟桌面窗口
+};
+
 class ConfigManager : public ConfigManagerBase {
     inline static const QString FileName = "config.ini";
 
@@ -138,6 +148,26 @@ public:
         return m_cachedExcludedProcesses;
     }
 
+    /// 切换器布局模式：`SwitcherLayout = grid / list`（默认 grid）
+    SwitcherLayout getSwitcherLayout() {
+        ensureCache();
+        return m_cachedLayout;
+    }
+
+    void setSwitcherLayout(SwitcherLayout layout) {
+        set("SwitcherLayout", layout == LayoutList ? QStringLiteral("list") : QStringLiteral("grid"));
+    }
+
+    /// 虚拟桌面窗口范围：`VirtualDesktopScope = current / all`（默认 current）
+    VirtualDesktopScope getVirtualDesktopScope() {
+        ensureCache();
+        return m_cachedDesktopScope;
+    }
+
+    void setVirtualDesktopScope(VirtualDesktopScope scope) {
+        set("VirtualDesktopScope", scope == AllDesktops ? QStringLiteral("all") : QStringLiteral("current"));
+    }
+
 protected:
     void onConfigMutated() override {
         m_cacheValid = false;
@@ -210,6 +240,24 @@ private:
 
         m_cachedIgnoreFullscreen = get("IgnoreFullscreenApps", true).toBool();
         m_cachedExcludedProcesses = CoreLogic::parseExcludedProcesses(get("ExcludedProcesses", QString()).toString());
+
+        const auto layoutRaw = get("SwitcherLayout", QStringLiteral("grid")).toString().trimmed().toLower();
+        if (layoutRaw == "list" || layoutRaw == "1")
+            m_cachedLayout = LayoutList;
+        else {
+            if (!(layoutRaw == "grid" || layoutRaw == "0" || layoutRaw.isEmpty()))
+                qWarning() << "Invalid SwitcherLayout (expect grid/list), fallback to grid:" << layoutRaw;
+            m_cachedLayout = LayoutGrid;
+        }
+
+        const auto desktopRaw = get("VirtualDesktopScope", QStringLiteral("current")).toString().trimmed().toLower();
+        if (desktopRaw == "all" || desktopRaw == "1")
+            m_cachedDesktopScope = AllDesktops;
+        else {
+            if (!(desktopRaw == "current" || desktopRaw == "0" || desktopRaw.isEmpty()))
+                qWarning() << "Invalid VirtualDesktopScope (expect current/all), fallback to current:" << desktopRaw;
+            m_cachedDesktopScope = CurrentDesktopOnly;
+        }
     }
 
     bool m_cacheValid = false;
@@ -219,6 +267,8 @@ private:
     ThumbnailMode m_cachedThumbMode = ThumbnailIntegrated;
     GlassStyle m_cachedGlassStyle = GlassClear;
     SwitchBehavior m_cachedSwitchBehavior = SwitchPinned;
+    SwitcherLayout m_cachedLayout = LayoutGrid;
+    VirtualDesktopScope m_cachedDesktopScope = CurrentDesktopOnly;
     bool m_cachedIgnoreFullscreen = true;
     QStringList m_cachedExcludedProcesses;
 };

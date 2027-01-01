@@ -126,6 +126,112 @@ namespace CoreLogic {
         return m;
     }
 
+    /// 纯字符串提取可执行文件基础名（剥离目录与尾随 .exe，零磁盘 I/O）
+    inline QString extractExeBaseName(const QString& exePath) {
+        if (exePath.isEmpty())
+            return {};
+        const qsizetype slash = qMax(exePath.lastIndexOf(QLatin1Char('\\')), exePath.lastIndexOf(QLatin1Char('/')));
+        QString name = (slash >= 0 ? exePath.mid(slash + 1) : exePath).trimmed();
+        if (name.endsWith(QStringLiteral(".exe"), Qt::CaseInsensitive))
+            name.chop(4);
+        return name.trimmed();
+    }
+
+    /// Spotlight 风格多词不区分大小写窗口过滤：所有词元须命中标题、可执行文件名或附加描述之一
+    inline bool matchesWindowFilter(const QString& query,
+                                    const QString& title,
+                                    const QString& exePath,
+                                    const QString& extraDesc = {}) {
+        const QString trimmed = query.trimmed();
+        if (trimmed.isEmpty())
+            return true;
+
+        static const QRegularExpression kWhitespace(QStringLiteral("\\s+"));
+        const QStringList tokens = trimmed.split(kWhitespace, Qt::SkipEmptyParts);
+        if (tokens.isEmpty())
+            return true;
+
+        const qsizetype slash = qMax(exePath.lastIndexOf(QLatin1Char('\\')), exePath.lastIndexOf(QLatin1Char('/')));
+        const QString exeFile = (slash >= 0 ? exePath.mid(slash + 1) : exePath);
+
+        for (const QString& token : tokens) {
+            const bool hitTitle = title.contains(token, Qt::CaseInsensitive);
+            const bool hitExe = exeFile.contains(token, Qt::CaseInsensitive);
+            const bool hitDesc = !extraDesc.isEmpty() && extraDesc.contains(token, Qt::CaseInsensitive);
+            if (!hitTitle && !hitExe && !hitDesc)
+                return false;
+        }
+        return true;
+    }
+
+    struct CompactListMetrics {
+        int rowW = 360;
+        int rowH = 44;
+        int visibleRows = 1;
+        int listH = 44;
+        int stageW = 0;
+        int stageH = 0;
+        int panelW = 408;
+        int panelH = 120;
+        bool splitHorizontal = false;
+    };
+
+    /// 计算紧凑列表视图与预览舞台几何参数（横屏左右分栏，窄屏/竖屏上下堆叠）
+    inline CompactListMetrics computeCompactListMetrics(
+        int availW,
+        int availH,
+        int count,
+        bool isIntegrated,
+        int marginLR,
+        int marginTop,
+        bool searchVisible
+    ) {
+        CompactListMetrics m;
+        if (availW <= 0 || availH <= 0)
+            return m;
+
+        const int effectiveCount = qMax(1, count);
+        const int searchExtraH = searchVisible ? 42 : 0;
+        const int footerH = 44;
+        const int chromeV = marginTop + searchExtraH + footerH + 24;
+
+        if (isIntegrated && availW >= 900) {
+            m.splitHorizontal = true;
+            m.rowW = qBound(280, qRound(availW * 0.27), 420);
+            constexpr int gap = 16;
+            const int maxPanelW = qMax(m.rowW + marginLR * 2, availW - 64);
+            const int desiredStageW = qBound(340, qRound(availW * 0.42), 860);
+            m.stageW = qMax(240, qMin(desiredStageW, maxPanelW - marginLR * 2 - m.rowW - gap));
+
+            const int maxBodyH = qMax(220, qMin(qRound(availH * 0.56), availH - chromeV));
+            const int maxRows = qMax(4, maxBodyH / m.rowH);
+            m.visibleRows = qBound(1, effectiveCount, maxRows);
+            const int naturalListH = m.visibleRows * m.rowH;
+            const int minStageH = qMin(maxBodyH, qMax(240, qRound(m.stageW / 1.78)));
+            const int bodyH = qBound(minStageH, naturalListH, maxBodyH);
+            m.listH = bodyH;
+            m.stageH = bodyH;
+            m.panelW = qMin(availW, marginLR * 2 + m.rowW + gap + m.stageW);
+            m.panelH = qMin(availH, chromeV + bodyH);
+        } else {
+            m.splitHorizontal = false;
+            const int maxRowW = qMax(240, availW - marginLR * 2 - 16);
+            m.rowW = qMin(maxRowW, qBound(320, qRound(availW * 0.45), 540));
+            if (isIntegrated) {
+                m.stageW = m.rowW;
+                m.stageH = qBound(160, qRound(m.rowW / 1.78), qMax(160, availH / 3));
+            }
+            const int stageExtraH = m.stageH > 0 ? (m.stageH + 14) : 0;
+            const int maxListH = qMax(m.rowH * 3, availH - chromeV - stageExtraH);
+            const int maxRows = qMax(3, maxListH / m.rowH);
+            m.visibleRows = qBound(1, effectiveCount, maxRows);
+            m.listH = m.visibleRows * m.rowH;
+            m.panelW = qMin(availW, m.rowW + marginLR * 2);
+            m.panelH = qMin(availH, chromeV + stageExtraH + m.listH);
+        }
+        return m;
+    }
+
 } // namespace CoreLogic
 
 #endif // WIN_SWITCHER_CORELOGIC_H

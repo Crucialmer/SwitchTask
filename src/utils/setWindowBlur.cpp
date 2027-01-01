@@ -31,16 +31,48 @@ void applyWindowContinuousRegion(HWND hWnd, const QRectF& logicalRect, qreal log
     }
 
     const qreal scale = qMax<qreal>(1.0, dpr);
-    const QRectF physRect(0.0, 0.0, logicalRect.width() * scale, logicalRect.height() * scale);
-    const QPainterPath path = Util::continuousRoundedRectPath(physRect, logicalRadius * scale);
-    const QPolygonF poly = path.toFillPolygon();
-    if (poly.size() < 3) return;
+    const qreal w = logicalRect.width() * scale;
+    const qreal h = logicalRect.height() * scale;
+    const qreal halfMin = qMin(w, h) * 0.5;
+    const qreal r = qBound<qreal>(0.0, logicalRadius * scale, halfMin);
 
     std::vector<POINT> pts;
-    pts.reserve(static_cast<size_t>(poly.size()));
-    for (const QPointF& pt : poly) {
-        pts.push_back(POINT{qRound(pt.x()), qRound(pt.y())});
+    if (r <= 0.0) {
+        pts = {
+            POINT{0, 0},
+            POINT{qRound(w), 0},
+            POINT{qRound(w), qRound(h)},
+            POINT{0, qRound(h)}
+        };
+    } else {
+        // 与 Util::continuousRoundedRectPath 完全一致的 Apple continuous corner 参数（e=1.20r, k=0.32e）
+        // 直接按每角 24 段高精度采样三次贝塞尔曲线，消除 100%~400% DPI 下 toFillPolygon 折线棱角
+        const qreal e = qMin(r * 1.20, halfMin);
+        const qreal k = e * 0.32;
+        constexpr int kCornerSteps = 24;
+        pts.reserve(static_cast<size_t>((kCornerSteps + 1) * 4));
+
+        auto sampleCubic = [&](QPointF p0, QPointF p1, QPointF p2, QPointF p3) {
+            for (int i = 0; i <= kCornerSteps; ++i) {
+                const qreal t = static_cast<qreal>(i) / kCornerSteps;
+                const qreal mt = 1.0 - t;
+                const qreal x = mt * mt * mt * p0.x() + 3.0 * mt * mt * t * p1.x()
+                              + 3.0 * mt * t * t * p2.x() + t * t * t * p3.x();
+                const qreal y = mt * mt * mt * p0.y() + 3.0 * mt * mt * t * p1.y()
+                              + 3.0 * mt * t * t * p2.y() + t * t * t * p3.y();
+                const POINT pt{qRound(x), qRound(y)};
+                if (pts.empty() || pts.back().x != pt.x || pts.back().y != pt.y)
+                    pts.push_back(pt);
+            }
+        };
+
+        sampleCubic({w - e, 0.0}, {w - k, 0.0}, {w, k}, {w, e});         // 右上
+        sampleCubic({w, h - e}, {w, h - k}, {w - k, h}, {w - e, h});     // 右下
+        sampleCubic({e, h}, {k, h}, {0.0, h - k}, {0.0, h - e});         // 左下
+        sampleCubic({0.0, e}, {0.0, k}, {k, 0.0}, {e, 0.0});             // 左上
     }
+
+    if (pts.size() < 3) return;
 
     HRGN rgn = CreatePolygonRgn(pts.data(), static_cast<int>(pts.size()), WINDING);
     if (!rgn) return;

@@ -17,7 +17,9 @@ struct WindowInfo {
     QString className;
     HWND hwnd = nullptr;
     QString exePath; // 所属进程路径（图标回退/标签兜底用）
+    QString appName; // 预解析的可执行文件基础名（紧凑列表副标题，零磁盘 I/O）
     bool isMinimized = false;
+    bool isOnOtherDesktop = false;
 };
 
 // C++17 inline: 防止重定义
@@ -37,6 +39,7 @@ namespace Ui {
 QT_END_NAMESPACE
 
 class IconOnlyDelegate;
+class QLineEdit;
 class QVariantAnimation;
 class ThumbnailPopupWidget;
 
@@ -109,6 +112,11 @@ private:
     void setStageHovered(bool hovered);
     void updateSelectionLens(bool animate);
     void updateQuickActionRects();
+    void setSearchMode(bool active);
+    void applySearchFilter();
+    void populateListFromWindows(const QList<WindowInfo>& windows, QScreen* screen, int preferredRow = -1, bool relayout = true);
+    void applyLayoutModeToListWidget();
+    void updateSearchBarStyle();
     void updateThumbnailForCurrentItem(bool coalesceHover = false);
     void updateThumbnailForCurrentItemNow();
     void scheduleStageNudge(HWND hwnd);
@@ -142,7 +150,15 @@ private:
     QVariantAnimation* lensAnim = nullptr;
     QRectF quickMinRect;
     QRectF quickCloseRect;
-    int hoveredQuickBtn = 0; // 0=无, 1=最小化/还原, 2=关闭
+    QRectF quickSearchRect;
+    int hoveredQuickBtn = 0; // 0=无, 1=最小化/还原, 2=关闭, 3=搜索
+
+    // --- v4.0 布局模式、即时搜索与入场淡入状态 ---
+    SwitcherLayout cachedLayout = LayoutGrid;
+    QList<WindowInfo> allWindows;
+    QLineEdit* searchEdit = nullptr;
+    bool searchMode = false;
+    QVariantAnimation* fadeAnim = nullptr;
 
     // --- 状态：替代原函数内 static（跨调用存活、存在悬垂/污染风险）---
     // rotateTaskbarWindowInGroup 状态

@@ -25,12 +25,16 @@
 #include <QImage>
 #include <QMetaEnum>
 #include <QFontMetrics>
+#include <QLineEdit>
+#include <QScrollBar>
 #include <QSet>
 #include <QHash>
+#include <algorithm>
 #include <tuple>
 #include "utils/SystemTray.h"
 #include "utils/ConfigManager.h"
 #include "utils/CoreLogic.h"
+#include "utils/KeyboardHooker.h"
 #include "utils/Theme.h"
 #include "utils/MacToast.h"
 #include "ThumbnailPreview.h"
@@ -97,6 +101,29 @@ Widget::Widget(QWidget* parent) : QWidget(parent), ui(new Ui::Widget) {
         Theme::isSwitcherDark()
     );
     lw->setItemDelegate(iconDelegate);
+
+    searchEdit = new QLineEdit(this);
+    searchEdit->setObjectName(QStringLiteral("switcherSearchEdit"));
+    searchEdit->setPlaceholderText(QStringLiteral("搜索窗口标题或应用名... (Esc 退出)"));
+    searchEdit->setClearButtonEnabled(true);
+    searchEdit->setVisible(false);
+    searchEdit->installEventFilter(this);
+    connect(searchEdit, &QLineEdit::textChanged, this, [this](const QString&) {
+        applySearchFilter();
+    });
+
+    if (auto* vbar = lw->verticalScrollBar()) {
+        connect(vbar, &QScrollBar::valueChanged, this, [this](int) {
+            updateSelectionLens(false);
+        });
+    }
+
+    fadeAnim = new QVariantAnimation(this);
+    fadeAnim->setDuration(70);
+    fadeAnim->setEasingCurve(QEasingCurve::OutCubic);
+    connect(fadeAnim, &QVariantAnimation::valueChanged, this, [this](const QVariant& v) {
+        setWindowOpacity(v.toReal());
+    });
 
     stageHoverAnim = new QVariantAnimation(this);
     stageHoverAnim->setDuration(140);
@@ -245,6 +272,15 @@ void Widget::resizeEvent(QResizeEvent* event) {
 
 void Widget::hideEvent(QHideEvent* event) {
     QWidget::hideEvent(event);
+    searchMode = false;
+    KeyboardHooker::s_searchActive.store(false, std::memory_order_release);
+    if (searchEdit) {
+        QSignalBlocker b(searchEdit);
+        searchEdit->clear();
+        searchEdit->hide();
+    }
+    if (fadeAnim) fadeAnim->stop();
+    setWindowOpacity(1.0);
     stageHovered = false;
     stageHoverProgress = 0.0;
     hoveredQuickBtn = 0;
@@ -259,24 +295,43 @@ void Widget::hideEvent(QHideEvent* event) {
 void Widget::keyPressEvent(QKeyEvent* event) {
     auto key = event->key();
     auto modifiers = event->modifiers();
+    if (this->isVisible() && !searchMode) {
+        if ((key == Qt::Key_Slash && !(modifiers & (Qt::ControlModifier | Qt::AltModifier))) ||
+            (key == Qt::Key_F && modifiers == Qt::ControlModifier)) {
+            setSearchMode(true);
+            return;
+        }
+    }
     static const QHash<int, int> VimArrows = {
         {Qt::Key_K, Qt::Key_Up},    // ↑
         {Qt::Key_J, Qt::Key_Down},  // ↓
         {Qt::Key_H, Qt::Key_Left},  // ←
         {Qt::Key_L, Qt::Key_Right}, // →
     };
-    // Vim 键先行归一化为方向键：与 KeyboardHooker 的映射语义一致（钩子未生效时的兜底路径也走同一套处理）
-    if (const int mapped = VimArrows.value(key, 0); mapped != 0)
-        key = mapped;
-    if (key == Qt::Key_Return || key == Qt::Key_Enter || key == Qt::Key_Space) {
-        // 确认切换：pinned 模式的 Enter/空格；普通模式（按住Alt）也可空格提前确认
-        if (this->isVisible()) {
+    // Vim 键先行归一化为方向键（搜索模式下保持原始输入语义）
+    if (!searchMode) {
+        if (const int mapped = VimArrows.value(key, 0); mapped != 0)
+            key = mapped;
+    }
+    if (key == Qt::Key_Return || key == Qt::Key_Enter) {
+        // 确认切换：仅存在当前选中项时执行
+        if (this->isVisible() && lw && lw->currentItem()) {
+            switchToCurrentItem();
+            return;
+        }
+    } else if (key == Qt::Key_Space && !searchMode) {
+        // 确认切换：非搜索模式下可用空格快速确认
+        if (this->isVisible() && lw && lw->currentItem()) {
             switchToCurrentItem();
             return;
         }
     } else if (key == Qt::Key_Escape) {
-        // 弹出器显示中 Esc 取消（不切换，直接隐藏）——兼容非 pinned 呼出路径
+        // 搜索模式下首次 Esc 仅退出搜索并恢复完整列表；第二次 Esc 关闭切换器
         if (this->isVisible()) {
+            if (searchMode) {
+                setSearchMode(false);
+                return;
+            }
             pinned = false;
             hide();
             return;
@@ -289,7 +344,7 @@ void Widget::keyPressEvent(QKeyEvent* event) {
         }
     } else if (key == Qt::Key_Tab || key == Qt::Key_Backtab) { // switch to next or prev
         cycleSelection(!((modifiers & Qt::ShiftModifier) || key == Qt::Key_Backtab)); // Backtab = Shift+Tab
-    } else if (key == Qt::Key_QuoteLeft && this->isVisible()) {
+    } else if (key == Qt::Key_QuoteLeft && this->isVisible() && !searchMode) {
         // 弹出器显示中：`（Tab 上方键）= 向左循环选择（与 Tab 向右对称）；Shift+` 向右
         // 注意：此分支在 Alt+` 同应用轮换分支之前——弹出器可见时 ` 键优先用于列表选择，
         // Alt+` 的同应用窗口轮换仅在弹出器不可见时生效（原语义保留）
@@ -308,6 +363,10 @@ void Widget::keyPressEvent(QKeyEvent* event) {
             }
         }
     } else if (key == Qt::Key_Up || key == Qt::Key_Down) {
+        if (cachedLayout == LayoutList || searchMode) {
+            cycleSelection(key == Qt::Key_Down);
+            return;
+        }
         if (auto item = lw->currentItem()) {
             auto center = lw->visualItemRect(item).center();
             // 转发映射到WheelEvent；伪造事件的 angleDelta 与 eventFilter 中读取的轴保持一致（x 分量）
@@ -316,7 +375,7 @@ void Widget::keyPressEvent(QKeyEvent* event) {
                                               Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
             QApplication::postEvent(lw, wheelEvent);
         }
-    } else if (key == Qt::Key_Left || key == Qt::Key_Right) {
+    } else if (!searchMode && (key == Qt::Key_Left || key == Qt::Key_Right)) {
         // 左右循环选择（完整处理而非仅边界）：钩子转发的合成事件直达本函数，
         // 不经过列表控件的原生光标移动，因此这里需要处理全部位置
         cycleSelection(key == Qt::Key_Right);
@@ -327,6 +386,15 @@ void Widget::keyPressEvent(QKeyEvent* event) {
 bool Widget::forceShow() {
     QElapsedTimer fgTimer;
     if (kTimingEnabled) fgTimer.start();
+    const bool wasHidden = !isVisible();
+    if (wasHidden && fadeAnim) {
+        fadeAnim->stop();
+        if (!Theme::isReduceMotionEnabled()) {
+            setWindowOpacity(0.35);
+        } else {
+            setWindowOpacity(1.0);
+        }
+    }
     // 优先采用无动画闪烁的焦点获取机制：
     // 模拟空按键输入以获得 Windows 前台转移许可，杜绝 showMinimized/showNormal 触发 DWM 最小化恢复动画和闪烁
     INPUT input = {.type = INPUT_KEYBOARD};
@@ -337,6 +405,12 @@ bool Widget::forceShow() {
     show();
     raise();
     activateWindow();
+
+    if (wasHidden && fadeAnim && !Theme::isReduceMotionEnabled()) {
+        fadeAnim->setStartValue(0.35);
+        fadeAnim->setEndValue(1.0);
+        fadeAnim->start();
+    }
 
     // 严禁调用 showMinimized()/showNormal() 强刷焦点：
     // 最小化会触发系统 DWM 广播并打断 Chromium DirectComposition 硬件视频交换链，导致 YouTube 播放器白屏/黑屏。
@@ -364,7 +438,12 @@ bool Widget::forceShow() {
 
 /// show App description under the icon
 void Widget::showLabelForItem(QListWidgetItem* item) {
-    if (!item) return;
+    if (!item) {
+        ui->label->clear();
+        ui->label->adjustSize();
+        updateQuickActionRects();
+        return;
+    }
 
     // 底部标签：显示窗口自身标题；标题为空时兜底为进程描述
     auto info = item->data(Qt::UserRole).value<WindowInfo>();
@@ -372,15 +451,19 @@ void Widget::showLabelForItem(QListWidgetItem* item) {
     if (text.isEmpty())
         text = Util::getFileDescription(info.exePath);
 
-    // macOS 风格：标题超出面板可用宽度时中部省略（…）
-    const int maxTextWidth = qMax(40, this->width() - 32); // 距面板左右缘各留 16px 呼吸留白
+    // macOS 风格：标题超出面板可用宽度时中部省略（…）；紧凑列表预留左右微按钮空间
+    const int sideReserve = (cachedLayout == LayoutList) ? 168 : 32;
+    const int maxTextWidth = qMax(40, this->width() - sideReserve);
     const QFontMetrics fm(ui->label->font());
     ui->label->setText(fm.elidedText(text, Qt::ElideMiddle, maxTextWidth));
     ui->label->adjustSize();
 
     // macOS 核心规范：底部标题水平【绝对居中】，不随选中项左右跳动抖动！
     auto labelRect = ui->label->rect();
-    labelRect.moveTop(lw->y() + lw->height() + kCellLabelGap);
+    const int footerAnchorY = (cachedLayout == LayoutList && !stageRect.isEmpty())
+        ? qMax(lw->y() + lw->height(), stageRect.bottom() + 1)
+        : (lw->y() + lw->height());
+    labelRect.moveTop(footerAnchorY + (cachedLayout == LayoutList ? 12 : kCellLabelGap));
     labelRect.moveLeft((this->width() - labelRect.width()) / 2);
 
     ui->label->move(labelRect.topLeft());
@@ -436,17 +519,107 @@ void Widget::setupLabelFont() {
     connect(&CFG, &ConfigManager::configEdited, this, &Widget::reloadLabelFont);
 }
 
+void Widget::applyLayoutModeToListWidget() {
+    if (!lw) return;
+    if (cachedLayout == LayoutList) {
+        lw->setViewMode(QListView::ListMode);
+        lw->setFlow(QListView::TopToBottom);
+        lw->setWrapping(false);
+        lw->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+        lw->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+        lw->setIconSize({28, 28});
+        const QString thumbColor = cachedIsDark ? QStringLiteral("rgba(255,255,255,0.26)") : QStringLiteral("rgba(0,0,0,0.22)");
+        const QString thumbHover = cachedIsDark ? QStringLiteral("rgba(255,255,255,0.44)") : QStringLiteral("rgba(0,0,0,0.36)");
+        lw->setStyleSheet(QStringLiteral(R"(
+            QListWidget {
+                background-color: transparent;
+                border: none;
+                outline: none;
+            }
+            QScrollBar:vertical {
+                background: transparent;
+                width: 6px;
+                margin: 2px 0px;
+            }
+            QScrollBar::handle:vertical {
+                background: %1;
+                min-height: 24px;
+                border-radius: 3px;
+            }
+            QScrollBar::handle:vertical:hover {
+                background: %2;
+            }
+            QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical,
+            QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {
+                background: transparent;
+                height: 0px;
+            }
+        )").arg(thumbColor, thumbHover));
+    } else {
+        lw->setViewMode(QListView::IconMode);
+        lw->setFlow(QListView::LeftToRight);
+        lw->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+        lw->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+        lw->setStyleSheet(QStringLiteral(R"(
+            QListWidget {
+                background-color: transparent;
+                border: none;
+                outline: none;
+            }
+        )"));
+    }
+    if (iconDelegate) {
+        iconDelegate->setListMode(cachedLayout == LayoutList);
+    }
+}
+
+void Widget::updateSearchBarStyle() {
+    if (!searchEdit) return;
+    const bool tinted = (CFG.getGlassStyle() == GlassTinted);
+    QString bg;
+    QString border;
+    QString text;
+    QString focusBorder = cachedIsDark ? QStringLiteral("rgba(10, 132, 255, 0.85)") : QStringLiteral("rgba(0, 122, 255, 0.85)");
+    if (cachedIsDark) {
+        bg = tinted ? QStringLiteral("rgba(255, 255, 255, 0.14)") : QStringLiteral("rgba(255, 255, 255, 0.10)");
+        border = QStringLiteral("rgba(255, 255, 255, 0.22)");
+        text = QStringLiteral("rgba(248, 248, 252, 0.96)");
+    } else {
+        bg = tinted ? QStringLiteral("rgba(255, 255, 255, 0.82)") : QStringLiteral("rgba(255, 255, 255, 0.65)");
+        border = QStringLiteral("rgba(0, 0, 0, 0.14)");
+        text = QStringLiteral("rgba(22, 22, 26, 0.96)");
+    }
+    searchEdit->setStyleSheet(QStringLiteral(R"(
+        QLineEdit#switcherSearchEdit {
+            background-color: %1;
+            border: 1px solid %2;
+            border-radius: 16px;
+            padding: 0px 14px;
+            color: %3;
+            font-size: 13px;
+            font-weight: 500;
+            selection-background-color: rgba(10, 132, 255, 0.65);
+        }
+        QLineEdit#switcherSearchEdit:focus {
+            border: 1.5px solid %4;
+        }
+    )").arg(bg, border, text, focusBorder));
+}
+
 /// 应用当前弹出任务窗口颜色（默认深色）：底部标题颜色、列表选中/悬停/描边色、面板与列表重绘
 void Widget::applyTheme() {
     Theme::refreshSystemVisualSettings();
     cachedIsDark = Theme::isSwitcherDark();
     cachedTransparent = Theme::isTransparencyEnabled();
     cachedThumbMode = CFG.getThumbnailMode();
+    cachedLayout = CFG.getSwitcherLayout();
 
     // 窗口材质：支持 Windows 11/10 DWM 磨砂模糊（遵循系统「透明效果」开关）
     setWindowBlur(hWnd(), cachedTransparent);
     applyWindowContinuousRegion(hWnd(), QRectF(rect()), 24.0, devicePixelRatioF(), cachedTransparent);
     ui->label->setStyleSheet(QStringLiteral("color: %1;").arg(Theme::labelColor().name()));
+    applyLayoutModeToListWidget();
+    updateSearchBarStyle();
     if (iconDelegate) {
         iconDelegate->setColors(
             Theme::hoverFill(),
@@ -481,6 +654,11 @@ void Widget::keyReleaseEvent(QKeyEvent* event) {
 void Widget::mousePressEvent(QMouseEvent* event) {
     if (this->isVisible()) {
         if (event->button() == Qt::LeftButton) {
+            if (!quickSearchRect.isEmpty() && quickSearchRect.contains(event->position())) {
+                setSearchMode(!searchMode);
+                event->accept();
+                return;
+            }
             if (!quickCloseRect.isEmpty() && quickCloseRect.contains(event->position())) {
                 closeCurrentItem();
                 event->accept();
@@ -538,10 +716,12 @@ void Widget::mouseMoveEvent(QMouseEvent* event) {
             nextQuick = 2;
         else if (!quickMinRect.isEmpty() && quickMinRect.contains(event->position()))
             nextQuick = 1;
+        else if (!quickSearchRect.isEmpty() && quickSearchRect.contains(event->position()))
+            nextQuick = 3;
     }
     if (hoveredQuickBtn != nextQuick) {
         hoveredQuickBtn = nextQuick;
-        const QRect dirty = quickMinRect.united(quickCloseRect).toAlignedRect().adjusted(-4, -4, 4, 4);
+        const QRect dirty = quickMinRect.united(quickCloseRect).united(quickSearchRect).toAlignedRect().adjusted(-4, -4, 4, 4);
         if (!dirty.isEmpty()) update(dirty);
     }
 
@@ -557,7 +737,7 @@ void Widget::mouseMoveEvent(QMouseEvent* event) {
 void Widget::leaveEvent(QEvent* event) {
     if (hoveredQuickBtn != 0) {
         hoveredQuickBtn = 0;
-        const QRect dirty = quickMinRect.united(quickCloseRect).toAlignedRect().adjusted(-4, -4, 4, 4);
+        const QRect dirty = quickMinRect.united(quickCloseRect).united(quickSearchRect).toAlignedRect().adjusted(-4, -4, 4, 4);
         if (!dirty.isEmpty()) update(dirty);
     }
     setStageHovered(false);
@@ -576,21 +756,86 @@ void Widget::updateQuickActionRects() {
     if (!ui || !ui->label) {
         quickMinRect = QRectF();
         quickCloseRect = QRectF();
+        quickSearchRect = QRectF();
         return;
     }
     constexpr qreal kBtnSize = 24.0;
     constexpr qreal kGap = 6.0;
-    constexpr qreal kRightMargin = 20.0;
-    const qreal centerY = ui->label->y() + (ui->label->height() - kBtnSize) * 0.5;
-    const QRectF closeCandidate(this->width() - kRightMargin - kBtnSize, centerY, kBtnSize, kBtnSize);
+    constexpr qreal kSideMargin = 20.0;
+    const qreal footerH = qMax<qreal>(kBtnSize, ui->label->height());
+    const qreal centerY = (ui->label->height() > 0)
+        ? (ui->label->y() + (ui->label->height() - kBtnSize) * 0.5)
+        : (this->height() - kSideMargin - footerH * 0.5 - kBtnSize * 0.5);
+
+    const QRectF searchCandidate(kSideMargin, centerY, kBtnSize, kBtnSize);
+    if (ui->label->text().isEmpty() || searchCandidate.right() + 10 < ui->label->geometry().left()) {
+        quickSearchRect = searchCandidate;
+    } else {
+        quickSearchRect = QRectF();
+    }
+
+    const QRectF closeCandidate(this->width() - kSideMargin - kBtnSize, centerY, kBtnSize, kBtnSize);
     const QRectF minCandidate(closeCandidate.left() - kGap - kBtnSize, centerY, kBtnSize, kBtnSize);
-    if (minCandidate.left() > ui->label->geometry().right() + 10) {
+    if (ui->label->text().isEmpty() || minCandidate.left() > ui->label->geometry().right() + 10) {
         quickCloseRect = closeCandidate;
         quickMinRect = minCandidate;
     } else {
         quickCloseRect = QRectF();
         quickMinRect = QRectF();
     }
+}
+
+void Widget::setSearchMode(bool active) {
+    if (searchMode == active) {
+        if (active && searchEdit)
+            searchEdit->setFocus(Qt::OtherFocusReason);
+        return;
+    }
+    searchMode = active;
+    KeyboardHooker::s_searchActive.store(active, std::memory_order_release);
+
+    if (active) {
+        pinned = true; // 搜索模式下保持面板驻留（即使处于 release_alt 切窗模式）
+        if (searchEdit) {
+            QSignalBlocker b(searchEdit);
+            searchEdit->clear();
+            searchEdit->show();
+        }
+        relayoutGeometry();
+        if (searchEdit)
+            searchEdit->setFocus(Qt::OtherFocusReason);
+    } else {
+        if (searchEdit) {
+            QSignalBlocker b(searchEdit);
+            searchEdit->clear();
+            searchEdit->hide();
+        }
+        if (this->isVisible()) {
+            populateListFromWindows(allWindows, nullptr, 0, true);
+            this->setFocus(Qt::OtherFocusReason);
+        }
+    }
+    update();
+}
+
+void Widget::applySearchFilter() {
+    if (!searchMode || !searchEdit) return;
+    const QString query = searchEdit->text();
+    QList<WindowInfo> filtered;
+    filtered.reserve(allWindows.size());
+    for (const auto& info : allWindows) {
+        if (CoreLogic::matchesWindowFilter(query, info.title, info.exePath, info.appName)) {
+            filtered.append(info);
+        }
+    }
+    populateListFromWindows(filtered, nullptr, filtered.isEmpty() ? -1 : 0, true);
+    if (filtered.isEmpty()) {
+        ui->label->clear();
+        hideThumbnails();
+        updateSelectionLens(false);
+        updateQuickActionRects();
+    }
+    update();
 }
 
 void Widget::updateSelectionLens(bool animate) {
@@ -655,6 +900,29 @@ void Widget::paintEvent(QPaintEvent*) { // 不绘制会导致鼠标穿透背景
         }
     }
 
+    // 面板左下角对称圆形玻璃搜索微按钮（[🔍] Spotlight 即时过滤）
+    if (!quickSearchRect.isEmpty()) {
+        const bool hovered = (hoveredQuickBtn == 3);
+        const bool active = searchMode;
+        QColor fill = cachedIsDark ? QColor(255, 255, 255, 20) : QColor(0, 0, 0, 12);
+        QColor stroke = cachedIsDark ? QColor(255, 255, 255, 38) : QColor(0, 0, 0, 22);
+        QColor glyph = cachedIsDark ? QColor(245, 245, 248, 205) : QColor(42, 42, 46, 205);
+        if (active || hovered) {
+            fill = QColor(0x0A, 0x84, 0xFF, active ? 220 : 185);
+            stroke = QColor(255, 255, 255, 95);
+            glyph = Qt::white;
+        }
+        painter.setPen(QPen(stroke, 1.0));
+        painter.setBrush(fill);
+        painter.drawEllipse(quickSearchRect);
+
+        painter.setPen(QPen(glyph, 1.5, Qt::SolidLine, Qt::RoundCap));
+        painter.setBrush(Qt::NoBrush);
+        const QPointF c = quickSearchRect.center();
+        painter.drawEllipse(QPointF(c.x() - 1.2, c.y() - 1.2), 3.6, 3.6);
+        painter.drawLine(QPointF(c.x() + 1.5, c.y() + 1.5), QPointF(c.x() + 4.3, c.y() + 4.3));
+    }
+
     // 面板右下角 macOS 风格圆形玻璃微操作按钮（[−] 最小化/还原、[×] 关闭）
     if (!quickMinRect.isEmpty() && !quickCloseRect.isEmpty()) {
         auto paintQuickBtn = [&](const QRectF& r, int btnId, bool isClose) {
@@ -690,33 +958,59 @@ void Widget::paintEvent(QPaintEvent*) { // 不绘制会导致鼠标穿透背景
         paintQuickBtn(quickCloseRect, 2, true);
     }
 
-    // 最小化窗口状态胶囊：紧邻微操作按钮左侧（无重叠区，且绝不被 DWM 缩略图覆盖）
-    if (lw) {
+    // 网格模式下在底栏显示状态胶囊（紧凑列表模式已在行尾自带胶囊，避免重复）
+    if (lw && cachedLayout == LayoutGrid) {
         if (auto* cur = lw->currentItem()) {
             const auto info = cur->data(Qt::UserRole).value<WindowInfo>();
-            if (info.isMinimized && ui && ui->label) {
-                const qreal rightAnchor = !quickMinRect.isEmpty() ? (quickMinRect.left() - 8.0) : (width() - 22.0);
-                const QRectF badgeRect(rightAnchor - 64.0, ui->label->y() + (ui->label->height() - 22.0) * 0.5, 64.0, 22.0);
-                if (badgeRect.left() > ui->label->geometry().right() + 8) {
-                    const QPainterPath badgePath = Util::continuousRoundedRectPath(badgeRect, 11.0);
+            qreal rightAnchor = !quickMinRect.isEmpty() ? (quickMinRect.left() - 8.0) : (width() - 22.0);
+            auto paintFooterBadge = [&](const QString& labelText, qreal badgeW, bool blueAccent) {
+                if (!ui || !ui->label) return;
+                const QRectF badgeRect(rightAnchor - badgeW, ui->label->y() + (ui->label->height() - 22.0) * 0.5, badgeW, 22.0);
+                if (badgeRect.left() <= ui->label->geometry().right() + 8) return;
+                const QPainterPath badgePath = Util::continuousRoundedRectPath(badgeRect, 11.0);
+                if (blueAccent) {
+                    painter.setPen(QPen(cachedIsDark ? QColor(10, 132, 255, 130) : QColor(0, 122, 255, 100), 1.0));
+                    painter.setBrush(cachedIsDark ? QColor(10, 132, 255, 62) : QColor(0, 122, 255, 28));
+                } else {
                     painter.setPen(QPen(cachedIsDark ? QColor(255, 255, 255, 44) : QColor(0, 0, 0, 24), 1.0));
                     painter.setBrush(cachedIsDark ? QColor(255, 255, 255, 22) : QColor(0, 0, 0, 14));
-                    painter.drawPath(badgePath);
-                    painter.setPen(cachedIsDark ? QColor(245, 245, 248, 215) : QColor(42, 42, 46, 210));
-                    QFont badgeFont = painter.font();
-                    badgeFont.setPixelSize(11);
-                    badgeFont.setWeight(QFont::Medium);
-                    painter.setFont(badgeFont);
-                    painter.drawText(badgeRect, Qt::AlignCenter, QStringLiteral("已最小化"));
                 }
-            }
+                painter.drawPath(badgePath);
+                painter.setPen(blueAccent
+                    ? (cachedIsDark ? QColor(175, 218, 255, 240) : QColor(0, 96, 215, 235))
+                    : (cachedIsDark ? QColor(245, 245, 248, 215) : QColor(42, 42, 46, 210)));
+                QFont badgeFont = painter.font();
+                badgeFont.setPixelSize(11);
+                badgeFont.setWeight(QFont::Medium);
+                painter.setFont(badgeFont);
+                painter.drawText(badgeRect, Qt::AlignCenter, labelText);
+                rightAnchor = badgeRect.left() - 6.0;
+            };
+            if (info.isMinimized)
+                paintFooterBadge(QStringLiteral("已最小化"), 64.0, false);
+            if (info.isOnOtherDesktop)
+                paintFooterBadge(QStringLiteral("跨桌面"), 56.0, true);
         }
     }
 
-    // macOS 26 Liquid Glass 平滑滑动选中聚光透镜（位于透明列表下方，支持 95ms OutCubic 跨格连续滑移）
-    if (!lensCurrentRect.isEmpty()) {
+    // 搜索无匹配空状态
+    if (searchMode && lw && lw->count() == 0) {
+        painter.setPen(Theme::stageEmptyText(cachedIsDark));
+        QFont emptyFont = painter.font();
+        emptyFont.setPixelSize(13);
+        emptyFont.setWeight(QFont::Medium);
+        painter.setFont(emptyFont);
+        painter.drawText(lw->geometry(), Qt::AlignCenter, QStringLiteral("未找到匹配的窗口 · 按 Esc 清空搜索"));
+    }
+
+    // macOS 26 Liquid Glass 平滑滑动选中聚光透镜（裁剪在列表视口内，防止滚动列表越界）
+    if (!lensCurrentRect.isEmpty() && lw) {
+        painter.save();
+        painter.setClipRect(lw->geometry());
         const QRectF lensRect = lensCurrentRect.adjusted(1.5, 1.5, -1.5, -1.5);
-        const QPainterPath lensPath = Util::squirclePath(lensRect);
+        const QPainterPath lensPath = (cachedLayout == LayoutList)
+            ? Util::continuousRoundedRectPath(lensRect, 10.0)
+            : Util::squirclePath(lensRect);
 
         QLinearGradient fillGrad(lensRect.topLeft(), lensRect.bottomLeft());
         fillGrad.setColorAt(0.0, Theme::selectionFillTop());
@@ -728,7 +1022,9 @@ void Widget::paintEvent(QPaintEvent*) { // 不绘制会导致鼠标穿透背景
         const QColor innerHi = Theme::selectionInnerHighlight();
         if (innerHi.alpha() > 0) {
             const QRectF innerRect = lensRect.adjusted(1.0, 1.0, -1.0, -1.0);
-            const QPainterPath innerPath = Util::squirclePath(innerRect);
+            const QPainterPath innerPath = (cachedLayout == LayoutList)
+                ? Util::continuousRoundedRectPath(innerRect, 9.0)
+                : Util::squirclePath(innerRect);
             QLinearGradient highlightGrad(innerRect.topLeft(), QPointF(innerRect.left(), innerRect.top() + innerRect.height() * 0.42));
             highlightGrad.setColorAt(0.0, innerHi);
             highlightGrad.setColorAt(1.0, Qt::transparent);
@@ -743,6 +1039,7 @@ void Widget::paintEvent(QPaintEvent*) { // 不绘制会导致鼠标穿透背景
             painter.setBrush(Qt::NoBrush);
             painter.drawPath(lensPath);
         }
+        painter.restore();
     }
 }
 
@@ -788,6 +1085,9 @@ void Widget::notifyWindowDestroyed(HWND hwnd) {
             ++it;
     }
     groupWindowOrder.removeAll(hwnd);
+    allWindows.erase(std::remove_if(allWindows.begin(), allWindows.end(), [hwnd](const WindowInfo& info) {
+        return info.hwnd == hwnd;
+    }), allWindows.end());
 
     // 如果处于显示状态且拥有列表，实时剔除被关闭的窗口项
     if (this->isVisible() && lw) {
@@ -803,9 +1103,20 @@ void Widget::notifyWindowDestroyed(HWND hwnd) {
         }
         blocker.unblock();
         if (removed) {
-            if (lw->count() == 0) {
+            if (allWindows.isEmpty()) {
                 pinned = false;
                 hide();
+            } else if (lw->count() == 0) {
+                if (searchMode) {
+                    ui->label->clear();
+                    hideThumbnails();
+                    relayoutGeometry();
+                    updateSelectionLens(false);
+                    update();
+                } else {
+                    pinned = false;
+                    hide();
+                }
             } else {
                 relayoutGeometry();
                 if (auto* cur = lw->currentItem()) {
@@ -822,7 +1133,9 @@ void Widget::notifyWindowDestroyed(HWND hwnd) {
 QList<WindowInfo> Widget::prepareWindowList() {
     QHash<HWND, QString> pathMap; // 枚举时顺带解析进程路径（单趟完成，避免逐窗口重复查询）
     QHash<HWND, QString> classMap; // 枚举时顺带带回类名（省去逐窗口再次 GetClassName）
-    const auto list = Util::listValidWindows(&pathMap, &classMap);
+    QHash<HWND, bool> otherDesktopMap;
+    const bool allDesktops = (CFG.getVirtualDesktopScope() == AllDesktops);
+    const auto list = Util::listValidWindows(&pathMap, &classMap, allDesktops, allDesktops ? &otherDesktopMap : nullptr);
     QSet<HWND> validHwnds(list.begin(), list.end());
     // 清理 winActiveOrder 中已失效的 HWND（防无限增长与句柄复用错乱），顺带构建 winOrder（同一趟完成）
     QHash<HWND, QDateTime> winOrder;
@@ -848,7 +1161,15 @@ QList<WindowInfo> Widget::prepareWindowList() {
         if (hwnd == this->hWnd()) continue; // skip self
         const auto path = pathMap.value(hwnd); // 路径已在枚举（过滤）时解析，不再重复查询
         if (path.isEmpty()) continue; // TODO 可能需要管理员权限
-        winList.append({Util::getWindowTitle(hwnd), classMap.value(hwnd), hwnd, path, static_cast<bool>(IsIconic(hwnd))});
+        winList.append({
+            Util::getWindowTitle(hwnd),
+            classMap.value(hwnd),
+            hwnd,
+            path,
+            CoreLogic::extractExeBaseName(path),
+            static_cast<bool>(IsIconic(hwnd)),
+            otherDesktopMap.value(hwnd, false)
+        });
     }
 
     // 按窗口自身最近活跃时间排序（最新在前；无记录者排后，保持枚举序）
@@ -894,35 +1215,17 @@ void Widget::recomputeAdaptiveGrid(QScreen* screen, int count) {
                 << ", cell" << metrics.cell << ", icon" << metrics.icon;
 }
 
-bool Widget::prepareListWidget() {
-    // 新一轮弹窗交互开始：解除上一轮遗留的"双击屏蔽"（若有），避免其吞掉本轮在同一位置的第一次点击
-    Util::disarmClickShield();
-    QElapsedTimer timing;
-    if (kTimingEnabled) timing.start();
-    auto winList = prepareWindowList();
-    const qint64 tEnum = kTimingEnabled ? timing.restart() : 0;
+void Widget::populateListFromWindows(const QList<WindowInfo>& windows, QScreen* screen, int preferredRow, bool relayout) {
+    if (!lw) return;
 
-    // get screen（窗口定位与自适应都需要，提前获取）
-    bool displayOnPrimary = (CFG.getDisplayMonitor() == PrimaryMonitor);
-    auto screen = displayOnPrimary ?
-                  QGuiApplication::primaryScreen() :
-                  QGuiApplication::screenAt(QCursor::pos()); // multi-screen support
-    if (!screen && !displayOnPrimary) { // fallback to primary screen
-        qWarning() << "Cursor Screen nullptr! Fallback to primary";
-        screen = QApplication::primaryScreen();
-    }
-    if (!screen) {
-        qWarning() << "Screen nullptr!";
-        MacToast::showToast("SwitchTask", "未检测到可用显示器屏幕", MacToast::Type::Warning);
-        pinned = false;
-        hide(); // 列表不可用 ⇒ 弹窗不驻留（否则空面板会留在屏幕上）
-        return false;
+    cachedLayout = CFG.getSwitcherLayout();
+    applyLayoutModeToListWidget();
+
+    if (cachedLayout == LayoutGrid && !windows.isEmpty() && screen) {
+        recomputeAdaptiveGrid(screen, windows.size());
     }
 
-    // 自适应：窗口过多时先压缩单元格，仍放不下就换行（每次弹窗重算，数量回落自动复原）。
-    if (!winList.isEmpty()) {
-        recomputeAdaptiveGrid(screen, winList.size());
-    }
+    const QSize targetItemSize = (cachedLayout == LayoutList) ? QSize(lw->gridSize().width(), 44) : lw->gridSize();
 
     auto resolveIcon = [&](const WindowInfo& info) -> QIcon {
         QIcon icon;
@@ -948,7 +1251,7 @@ bool Widget::prepareListWidget() {
     lw->setUpdatesEnabled(false); // 批量装配期间关闭视图重绘，消除多余布局计算与刷新开销
     {
         QSignalBlocker blocker(lw);
-        const int newCount = winList.size();
+        const int newCount = windows.size();
         const int oldCount = lw->count();
 
         // 1. 缩减多余项
@@ -960,75 +1263,112 @@ bool Widget::prepareListWidget() {
         for (int i = 0; i < qMin(oldCount, newCount); ++i) {
             auto* item = lw->item(i);
             const auto oldInfo = item->data(Qt::UserRole).value<WindowInfo>();
-            const auto& newInfo = winList.at(i);
+            const auto& newInfo = windows.at(i);
 
             const bool sameWindow = (oldInfo.hwnd == newInfo.hwnd);
             const bool samePath = (oldInfo.exePath == newInfo.exePath);
             const bool sameTitle = (oldInfo.title == newInfo.title);
+            const bool sameAppName = (oldInfo.appName == newInfo.appName);
             const bool sameMin = (oldInfo.isMinimized == newInfo.isMinimized);
-            const bool sameGrid = (item->sizeHint() == lw->gridSize());
+            const bool sameDesktop = (oldInfo.isOnOtherDesktop == newInfo.isOnOtherDesktop);
+            const bool sameGrid = (item->sizeHint() == targetItemSize);
 
-            if (sameWindow && samePath && sameTitle && sameMin && sameGrid) {
-                // 完全一致，跳过图标生成与数据序列化
+            if (sameWindow && samePath && sameTitle && sameAppName && sameMin && sameDesktop && sameGrid) {
                 continue;
             }
 
             if (sameWindow && samePath) {
-                // 窗口未变仅标题或最小化状态变动
                 item->setData(Qt::UserRole, QVariant::fromValue(newInfo));
                 if (!sameGrid)
-                    item->setSizeHint(lw->gridSize());
+                    item->setSizeHint(targetItemSize);
                 continue;
             }
 
-            // 窗口发生变更：更新图标与数据
             item->setIcon(resolveIcon(newInfo));
             item->setData(Qt::UserRole, QVariant::fromValue(newInfo));
-            item->setSizeHint(lw->gridSize());
+            item->setSizeHint(targetItemSize);
         }
 
         // 3. 追加新增项
         for (int i = oldCount; i < newCount; ++i) {
-            const auto& newInfo = winList.at(i);
+            const auto& newInfo = windows.at(i);
             auto* item = new QListWidgetItem(resolveIcon(newInfo), {});
             item->setData(Qt::UserRole, QVariant::fromValue(newInfo));
-            item->setSizeHint(lw->gridSize());
+            item->setSizeHint(targetItemSize);
             lw->addItem(item);
         }
     }
     lw->setUpdatesEnabled(true);
-    const qint64 tIcons = kTimingEnabled ? timing.restart() : 0;
 
-    // 初始选中行：首个 item 是前台窗口时选第二行（直接比对窗口句柄；因为有些情况：选中桌面 并不会产生一个 item）
-    // —— 仅决定首次高亮项（Ctrl+Tab 语义：先选中“上一个窗口”）；面板宽度不依赖它（v1.14 起按全部标题定宽）
-    const int initialRow = (winList.size() >= 2 && winList.at(0).hwnd == GetForegroundWindow()) ? 1 : 0;
+    if (relayout && (lw->count() > 0 || searchMode)) {
+        relayoutGeometry(screen);
+    }
 
-    // calculate Geometry
-    if (lw->count() == 0) {
+    if (lw->count() >= 1) {
+        const int targetRow = (preferredRow >= 0 && preferredRow < lw->count()) ? preferredRow : 0;
+        lw->setCurrentRow(targetRow);
+    } else {
+        lw->setCurrentRow(-1);
+    }
+}
+
+bool Widget::prepareListWidget() {
+    // 新一轮弹窗交互开始：解除上一轮遗留的"双击屏蔽"（若有），避免其吞掉本轮在同一位置的第一次点击
+    Util::disarmClickShield();
+    searchMode = false;
+    KeyboardHooker::s_searchActive.store(false, std::memory_order_release);
+    if (searchEdit) {
+        QSignalBlocker b(searchEdit);
+        searchEdit->clear();
+        searchEdit->hide();
+    }
+
+    QElapsedTimer timing;
+    if (kTimingEnabled) timing.start();
+    auto winList = prepareWindowList();
+    allWindows = winList;
+    const qint64 tEnum = kTimingEnabled ? timing.restart() : 0;
+
+    // get screen（窗口定位与自适应都需要，提前获取）
+    bool displayOnPrimary = (CFG.getDisplayMonitor() == PrimaryMonitor);
+    auto screen = displayOnPrimary ?
+                  QGuiApplication::primaryScreen() :
+                  QGuiApplication::screenAt(QCursor::pos()); // multi-screen support
+    if (!screen && !displayOnPrimary) { // fallback to primary screen
+        qWarning() << "Cursor Screen nullptr! Fallback to primary";
+        screen = QApplication::primaryScreen();
+    }
+    if (!screen) {
+        qWarning() << "Screen nullptr!";
+        MacToast::showToast("SwitchTask", "未检测到可用显示器屏幕", MacToast::Type::Warning);
+        pinned = false;
+        hide(); // 列表不可用 ⇒ 弹窗不驻留（否则空面板会留在屏幕上）
+        return false;
+    }
+
+    if (winList.isEmpty()) {
         // 无可切换窗口：确保弹窗不驻留（清空后的空面板不能留在屏幕上）
         pinned = false;
         hide();
         return false;
     }
-    relayoutGeometry(screen);
-    const qint64 tLayout = kTimingEnabled ? timing.restart() : 0;
 
-    // set current item（initialRow 已在上方统一判定）
-    if (lw->count() >= 1)
-        lw->setCurrentRow(initialRow); //! 首次显示时，该行特别耗时：472ms
-    const qint64 tSelect = kTimingEnabled ? timing.restart() : 0;
+    // 初始选中行：首个 item 是前台窗口时选第二行（Ctrl+Tab 语义：先选中“上一个窗口”）
+    const int initialRow = (winList.size() >= 2 && winList.at(0).hwnd == GetForegroundWindow()) ? 1 : 0;
+    populateListFromWindows(winList, screen, initialRow, true);
+    const qint64 tRest = kTimingEnabled ? timing.restart() : 0;
 
     if (kTimingEnabled)
         qInfo().nospace() << "[timing] prepareListWidget windows=" << winList.size()
-                          << " enum=" << tEnum << "ms icons=" << tIcons << "ms layout=" << tLayout
-                          << "ms select=" << tSelect << "ms total=" << (tEnum + tIcons + tLayout + tSelect) << "ms";
+                          << " enum=" << tEnum << "ms populate+layout=" << tRest
+                          << "ms total=" << (tEnum + tRest) << "ms";
 
     return true;
 }
 
-/// 重新计算面板几何尺寸与居中位置（条目增减时维持 macOS 风格绝对对称）
+/// 重新计算面板几何尺寸与居中位置（条目增减、布局切换或搜索展开时维持 macOS 风格绝对对称）
 void Widget::relayoutGeometry(QScreen* targetScreen) {
-    if (!lw || lw->count() == 0) return;
+    if (!lw || (lw->count() == 0 && !searchMode)) return;
     auto* screen = targetScreen;
     if (!screen) {
         screen = QGuiApplication::screenAt(this->geometry().center());
@@ -1042,127 +1382,191 @@ void Widget::relayoutGeometry(QScreen* targetScreen) {
     if (!screen) screen = QApplication::primaryScreen();
     if (!screen) return;
 
-    // 关窗或模式切换后实时重新求解网格（多行回落单行、压缩格自动恢复 80px）
-    recomputeAdaptiveGrid(screen, lw->count());
+    cachedLayout = CFG.getSwitcherLayout();
+    applyLayoutModeToListWidget();
+    const auto availGeo = screen->availableGeometry();
+    const auto thumbMode = CFG.getThumbnailMode();
+    cachedThumbMode = thumbMode;
+    const bool isIntegrated = (thumbMode == ThumbnailIntegrated);
+    const int searchOffset = searchMode ? 42 : 0;
 
-    if (auto firstItem = lw->item(0)) {
-        auto firstRect = lw->visualItemRect(firstItem);
-        // 宽度：按"每行条目数"而不是总条目数，多行时不会撑出屏幕
-        const int cols = itemsPerRow > 0 ? qMin(lw->count(), itemsPerRow) : lw->count();
-        auto width = lw->gridSize().width() * cols + (firstRect.x() - lw->frameWidth());
-        const int maxListW = screen->availableGeometry().width() - ListWidgetMargin.left() - ListWidgetMargin.right();
-        if (width > maxListW) {
-            qWarning() << "Panel width clamped:" << width << "->" << maxListW;
-            width = maxListW;
+    if (cachedLayout == LayoutList) {
+        const int layoutCount = lw->count();
+        const auto m = CoreLogic::computeCompactListMetrics(
+            availGeo.width(), availGeo.height(), layoutCount, isIntegrated,
+            ListWidgetMargin.left(), ListWidgetMargin.top(), searchMode
+        );
+        itemsPerRow = 1;
+        const QSize rowSize(m.rowW, m.rowH);
+        lw->setGridSize(rowSize);
+        for (int i = 0; i < lw->count(); ++i) {
+            if (auto* item = lw->item(i))
+                item->setSizeHint(rowSize);
         }
-        lw->setFixedWidth(width);
+        lw->setFixedSize(m.rowW, m.listH);
 
-        auto lwRect = lw->rect();
-        auto thisRect = lwRect.marginsAdded(ListWidgetMargin);
+        QRect thisRect(0, 0, m.panelW, m.panelH);
+        QPoint opticalCenter = availGeo.center();
+        opticalCenter.setY(opticalCenter.y() - qRound(availGeo.height() * 0.045));
+        thisRect.moveCenter(opticalCenter);
+        if (thisRect.left() < availGeo.left()) thisRect.moveLeft(availGeo.left());
+        else if (thisRect.right() > availGeo.right()) thisRect.moveRight(availGeo.right());
+        if (thisRect.top() < availGeo.top()) thisRect.moveTop(availGeo.top());
+        else if (thisRect.bottom() > availGeo.bottom()) thisRect.moveBottom(availGeo.bottom());
 
-        // macOS 风格：面板宽度至少容纳“当前全部任务标题”的最大宽度（随分辨率动态延展，最大适配 8K）
-        {
-            const int kLabelTextCap = qMax(1020, qRound(screen->availableGeometry().width() * 0.60));
-            const QFontMetrics fm(ui->label->font());
-            int maxTitleW = 0;
-            for (int i = 0; i < lw->count(); ++i) {
-                if (auto* item = lw->item(i)) {
-                    auto info = item->data(Qt::UserRole).value<WindowInfo>();
-                    QString text = info.title;
-                    if (text.isEmpty())
-                        text = Util::getFileDescription(info.exePath);
-                    maxTitleW = qMax(maxTitleW, fm.horizontalAdvance(text));
-                }
-            }
-            if (maxTitleW > 0) {
-                const int wantW = qMin(maxTitleW, kLabelTextCap) + 32; // 与 showLabelForItem 的 width()-32 严格对齐
-                const int maxW = qMax(240, screen->availableGeometry().width() - 64);
-                thisRect.setWidth(qMax(thisRect.width(), qMin(wantW, maxW)));
-            }
-        }
+        this->setGeometry(thisRect);
+        applyWindowContinuousRegion(hWnd(), QRectF(rect()), 24.0, devicePixelRatioF(), cachedTransparent);
 
-        const auto thumbMode = CFG.getThumbnailMode();
-        cachedThumbMode = thumbMode;
-        const bool isIntegrated = (thumbMode == ThumbnailIntegrated);
-
-        const auto availGeo = screen->availableGeometry();
-        // 50% 巨幕响应式：高度随工作区可用高度 50% 动态计算（竖屏/窄屏按 maxStageWLimit/1.78 钳制，绝不触发 qBound 崩溃或出屏）
-        const int count = lw->count();
-        const int rows = (itemsPerRow > 0 && count > 0) ? ((count + itemsPerRow - 1) / itemsPerRow) : 1;
-        const double stageRatio = (rows > 1) ? 0.38 : 0.50;
-        const int maxStageWLimit = qMax(240, availGeo.width() - 64);
-        const int rawStageH = isIntegrated ? qMax(200, qRound(availGeo.height() * stageRatio)) : 0;
-        const int maxStageHByWidth = isIntegrated ? qMax(180, qRound(maxStageWLimit / 1.78)) : 0;
-        const int dynamicStageH = isIntegrated ? qMin(rawStageH, maxStageHByWidth) : 0;
-        const int stageHeightWithGap = dynamicStageH > 0 ? (dynamicStageH + 16) : 0;
-
-        if (isIntegrated) {
-            // 响应式宽幅基准：保证舞台在宽屏充足展开，在竖屏/窄屏严格贴合可用工作区
-            const int minStageW = qMin(qRound(dynamicStageH * 1.78), maxStageWLimit);
-            const int minIntegratedW = qMin(availGeo.width(), minStageW + ListWidgetMargin.left() + ListWidgetMargin.right());
-            thisRect.setWidth(qMax(thisRect.width(), minIntegratedW));
+        const int bodyTop = ListWidgetMargin.top() + searchOffset;
+        if (m.splitHorizontal && isIntegrated) {
+            lw->move(ListWidgetMargin.left(), bodyTop);
+            stageRect = QRect(ListWidgetMargin.left() + m.rowW + 16, bodyTop, m.stageW, m.stageH);
+            updateStageThumbnailProperties();
+        } else if (isIntegrated && m.stageH > 0) {
+            const int stageX = (this->width() - m.stageW) / 2;
+            stageRect = QRect(stageX, bodyTop, m.stageW, m.stageH);
+            lw->move((this->width() - m.rowW) / 2, bodyTop + m.stageH + 14);
+            updateStageThumbnailProperties();
         } else {
             if (stageThumbnail) {
                 DwmUnregisterThumbnail(stageThumbnail);
                 stageThumbnail = nullptr;
             }
             stageRect = QRect();
-        }
-        if (thisRect.width() > availGeo.width()) {
-            thisRect.setWidth(availGeo.width());
+            lw->move((this->width() - m.rowW) / 2, bodyTop);
         }
 
-        // macOS 风格：垂直留白近似对称
-        {
-            const auto fm = QFontMetrics(ui->label->font());
-            const int iconInset = (lw->gridSize().width() - lw->iconSize().width()) / 2;
-            const int gapBelowText = ListWidgetMargin.top() + iconInset;
-            constexpr int kBottomPadTrim = 6;
-            const int bottomPad = qMax(0, gapBelowText - fm.descent() - kBottomPadTrim);
-            thisRect.setHeight(qMin(availGeo.height(), ListWidgetMargin.top() + stageHeightWithGap + lw->height() + kCellLabelGap + fm.height() + bottomPad));
+        if (searchEdit && searchMode) {
+            const int searchW = qBound(220, this->width() - 48, 420);
+            searchEdit->setGeometry((this->width() - searchW) / 2, ListWidgetMargin.top() - 4, searchW, 32);
+            searchEdit->show();
         }
 
-        // macOS 风格黄金视觉中心：基准以剔除任务栏后的可用工作区为准，
-        // 并向上微偏可用高度的 4.5%（1080p 下约 46px，2K 下约 62px），使大画幅缩略图刚好落在平视黄金焦点，底部留白更开阔
-        QPoint opticalCenter = availGeo.center();
-        const int upwardOffset = qRound(availGeo.height() * 0.045);
-        opticalCenter.setY(opticalCenter.y() - upwardOffset);
-        thisRect.moveCenter(opticalCenter);
-
-        // 贴边而非出屏：多行后面板会变高，垂直方向也要夹取
-        if (thisRect.left() < availGeo.left())
-            thisRect.moveLeft(availGeo.left());
-        else if (thisRect.right() > availGeo.right())
-            thisRect.moveRight(availGeo.right());
-        if (thisRect.top() < availGeo.top())
-            thisRect.moveTop(availGeo.top());
-        else if (thisRect.bottom() > availGeo.bottom())
-            thisRect.moveBottom(availGeo.bottom());
-
-        this->setGeometry(thisRect);
-        applyWindowContinuousRegion(hWnd(), QRectF(rect()), 24.0, devicePixelRatioF(), cachedTransparent);
-
-        if (isIntegrated) {
-            const int maxStageW = qBound(240, qMin(availGeo.width() - 64, qRound(dynamicStageH * 2.4)), qMax(240, this->width() - 48));
-            const int minStageW = qMin(qRound(dynamicStageH * 1.78), maxStageW);
-            const int actualStageW = qBound(minStageW, this->width() - 48, maxStageW);
-            const int stageX = (this->width() - actualStageW) / 2;
-            stageRect = QRect(stageX, ListWidgetMargin.top(), actualStageW, dynamicStageH);
-            updateStageThumbnailProperties();
-        }
-
-        lwRect.moveLeft((this->width() - lwRect.width()) / 2); // 水平居中
-        lwRect.moveTop(ListWidgetMargin.top() + stageHeightWithGap); // 舞台下方放置列表
-        lw->move(lwRect.topLeft());
-
-        if (auto* cur = lw->currentItem()) {
-            showLabelForItem(cur);
-            updateSelectionLens(false);
-            if (this->isVisible())
-                updateThumbnailForCurrentItem();
-        }
-        update(); // 触发面板 Liquid Glass 圆角底色与折光描边重绘
+        showLabelForItem(lw->currentItem());
+        updateSelectionLens(false);
+        if (this->isVisible() && lw->currentItem())
+            updateThumbnailForCurrentItem();
+        update();
+        return;
     }
+
+    // --- 经典图标网格模式 (LayoutGrid) ---
+    const int gridCount = (lw->count() > 0) ? lw->count() : qMax(1, allWindows.size());
+    recomputeAdaptiveGrid(screen, gridCount);
+
+    const int cols = itemsPerRow > 0 ? qMin(gridCount, itemsPerRow) : gridCount;
+    const int firstOffset = (lw->count() > 0) ? (lw->visualItemRect(lw->item(0)).x() - lw->frameWidth()) : 0;
+    int width = lw->gridSize().width() * cols + firstOffset;
+    const int maxListW = availGeo.width() - ListWidgetMargin.left() - ListWidgetMargin.right();
+    if (width > maxListW) {
+        qWarning() << "Panel width clamped:" << width << "->" << maxListW;
+        width = maxListW;
+    }
+    lw->setFixedWidth(qMax(lw->gridSize().width(), width));
+
+    auto lwRect = lw->rect();
+    auto thisRect = lwRect.marginsAdded(ListWidgetMargin);
+
+    // macOS 风格：面板宽度至少容纳“当前全部任务标题”的最大宽度（随分辨率动态延展，最大适配 8K）
+    {
+        const int kLabelTextCap = qMax(1020, qRound(availGeo.width() * 0.60));
+        const QFontMetrics fm(ui->label->font());
+        int maxTitleW = 0;
+        const int titleSource = lw->count();
+        for (int i = 0; i < titleSource; ++i) {
+            if (auto* item = lw->item(i)) {
+                auto info = item->data(Qt::UserRole).value<WindowInfo>();
+                QString text = info.title;
+                if (text.isEmpty())
+                    text = Util::getFileDescription(info.exePath);
+                maxTitleW = qMax(maxTitleW, fm.horizontalAdvance(text));
+            }
+        }
+        if (maxTitleW == 0 && searchMode) {
+            maxTitleW = 340;
+        }
+        if (maxTitleW > 0) {
+            const int wantW = qMin(maxTitleW, kLabelTextCap) + 32; // 与 showLabelForItem 的 width()-32 严格对齐
+            const int maxW = qMax(240, availGeo.width() - 64);
+            thisRect.setWidth(qMax(thisRect.width(), qMin(wantW, maxW)));
+        }
+    }
+
+    // 50% 巨幕响应式：高度随工作区可用高度 50% 动态计算（竖屏/窄屏按 maxStageWLimit/1.78 钳制，绝不触发 qBound 崩溃或出屏）
+    const int rows = (itemsPerRow > 0 && gridCount > 0) ? ((gridCount + itemsPerRow - 1) / itemsPerRow) : 1;
+    const double stageRatio = (rows > 1) ? 0.38 : 0.50;
+    const int maxStageWLimit = qMax(240, availGeo.width() - 64);
+    const int rawStageH = isIntegrated ? qMax(200, qRound(availGeo.height() * stageRatio)) : 0;
+    const int maxStageHByWidth = isIntegrated ? qMax(180, qRound(maxStageWLimit / 1.78)) : 0;
+    const int dynamicStageH = isIntegrated ? qMin(rawStageH, maxStageHByWidth) : 0;
+    const int stageHeightWithGap = dynamicStageH > 0 ? (dynamicStageH + 16) : 0;
+
+    if (isIntegrated) {
+        const int minStageW = qMin(qRound(dynamicStageH * 1.78), maxStageWLimit);
+        const int minIntegratedW = qMin(availGeo.width(), minStageW + ListWidgetMargin.left() + ListWidgetMargin.right());
+        thisRect.setWidth(qMax(thisRect.width(), minIntegratedW));
+    } else {
+        if (stageThumbnail) {
+            DwmUnregisterThumbnail(stageThumbnail);
+            stageThumbnail = nullptr;
+        }
+        stageRect = QRect();
+    }
+    if (thisRect.width() > availGeo.width()) {
+        thisRect.setWidth(availGeo.width());
+    }
+
+    // macOS 风格：垂直留白近似对称
+    {
+        const auto fm = QFontMetrics(ui->label->font());
+        const int iconInset = (lw->gridSize().width() - lw->iconSize().width()) / 2;
+        const int gapBelowText = ListWidgetMargin.top() + iconInset;
+        constexpr int kBottomPadTrim = 6;
+        const int bottomPad = qMax(0, gapBelowText - fm.descent() - kBottomPadTrim);
+        thisRect.setHeight(qMin(availGeo.height(), ListWidgetMargin.top() + searchOffset + stageHeightWithGap + lw->height() + kCellLabelGap + fm.height() + bottomPad));
+    }
+
+    QPoint opticalCenter = availGeo.center();
+    const int upwardOffset = qRound(availGeo.height() * 0.045);
+    opticalCenter.setY(opticalCenter.y() - upwardOffset);
+    thisRect.moveCenter(opticalCenter);
+
+    if (thisRect.left() < availGeo.left())
+        thisRect.moveLeft(availGeo.left());
+    else if (thisRect.right() > availGeo.right())
+        thisRect.moveRight(availGeo.right());
+    if (thisRect.top() < availGeo.top())
+        thisRect.moveTop(availGeo.top());
+    else if (thisRect.bottom() > availGeo.bottom())
+        thisRect.moveBottom(availGeo.bottom());
+
+    this->setGeometry(thisRect);
+    applyWindowContinuousRegion(hWnd(), QRectF(rect()), 24.0, devicePixelRatioF(), cachedTransparent);
+
+    if (searchEdit && searchMode) {
+        const int searchW = qBound(220, this->width() - 48, 420);
+        searchEdit->setGeometry((this->width() - searchW) / 2, ListWidgetMargin.top() - 4, searchW, 32);
+        searchEdit->show();
+    }
+
+    if (isIntegrated) {
+        const int maxStageW = qBound(240, qMin(availGeo.width() - 64, qRound(dynamicStageH * 2.4)), qMax(240, this->width() - 48));
+        const int minStageW = qMin(qRound(dynamicStageH * 1.78), maxStageW);
+        const int actualStageW = qBound(minStageW, this->width() - 48, maxStageW);
+        const int stageX = (this->width() - actualStageW) / 2;
+        stageRect = QRect(stageX, ListWidgetMargin.top() + searchOffset, actualStageW, dynamicStageH);
+        updateStageThumbnailProperties();
+    }
+
+    lwRect.moveLeft((this->width() - lwRect.width()) / 2); // 水平居中
+    lwRect.moveTop(ListWidgetMargin.top() + searchOffset + stageHeightWithGap); // 舞台下方放置列表
+    lw->move(lwRect.topLeft());
+
+    showLabelForItem(lw->currentItem());
+    updateSelectionLens(false);
+    if (this->isVisible() && lw->currentItem())
+        updateThumbnailForCurrentItem();
+    update(); // 触发面板 Liquid Glass 圆角底色与折光描边重绘
 }
 
 bool Widget::requestShow() { // TODO 当前台是开始菜单（Win）时，会导致显示 但无法操控
@@ -1216,12 +1620,28 @@ void Widget::closeWindowItem(QListWidgetItem* item) {
     if (info.hwnd) {
         qInfo() << "Middle-click close ->" << info;
         PostMessage(info.hwnd, WM_CLOSE, 0, 0); // 优雅关闭请求：应用可正常弹保存确认；对更高权限窗口可能被系统拦截
+        allWindows.erase(std::remove_if(allWindows.begin(), allWindows.end(), [&](const WindowInfo& w) {
+            return w.hwnd == info.hwnd;
+        }), allWindows.end());
     }
     {
         QSignalBlocker blocker(lw);
         delete lw->takeItem(lw->row(item)); // 立即移出图标
     }
-    if (lw->count() == 0) { // 已无可切换窗口：整体收起
+    if (allWindows.isEmpty()) { // 已无可切换窗口：整体收起
+        pinned = false;
+        hide();
+        return;
+    }
+    if (lw->count() == 0) {
+        if (searchMode) {
+            ui->label->clear();
+            hideThumbnails();
+            relayoutGeometry();
+            updateSelectionLens(false);
+            update();
+            return;
+        }
         pinned = false;
         hide();
         return;
@@ -1314,6 +1734,33 @@ QList<HWND> Widget::buildGroupWindowOrder(const QString& exePath) {
 }
 
 bool Widget::eventFilter(QObject* watched, QEvent* event) {
+    if (watched == searchEdit && event->type() == QEvent::KeyPress) {
+        auto* keyEvent = static_cast<QKeyEvent*>(event);
+        const auto key = keyEvent->key();
+        if (key == Qt::Key_Escape) {
+            setSearchMode(false);
+            return true;
+        }
+        if (key == Qt::Key_Return || key == Qt::Key_Enter) {
+            if (lw && lw->currentItem())
+                switchToCurrentItem();
+            return true;
+        }
+        if (key == Qt::Key_Tab || key == Qt::Key_Backtab) {
+            const bool isShiftPressed = (keyEvent->modifiers() & Qt::ShiftModifier) || key == Qt::Key_Backtab;
+            cycleSelection(!isShiftPressed);
+            return true;
+        }
+        if (key == Qt::Key_Up || key == Qt::Key_Down) {
+            cycleSelection(key == Qt::Key_Down);
+            return true;
+        }
+        if (key == Qt::Key_W && keyEvent->modifiers() == Qt::ControlModifier) {
+            closeCurrentItem();
+            return true;
+        }
+        return false; // 其余字符、退格、方向左右、空格与 IME 输入交由 QLineEdit 原生处理
+    }
     if (watched == ui->label && event->type() == QEvent::MouseButtonPress) {
         auto* me = static_cast<QMouseEvent*>(event);
         if (this->isVisible()) {
@@ -1361,11 +1808,16 @@ bool Widget::eventFilter(QObject* watched, QEvent* event) {
         // 焦点在列表控件时，确认/取消键不会冒泡到 Widget::keyPressEvent，在此拦截
         auto* keyEvent = static_cast<QKeyEvent*>(event);
         const auto key = keyEvent->key();
-        if (this->isVisible() && (key == Qt::Key_Return || key == Qt::Key_Enter || key == Qt::Key_Space)) {
-            switchToCurrentItem();
+        if (this->isVisible() && (key == Qt::Key_Return || key == Qt::Key_Enter || (key == Qt::Key_Space && !searchMode))) {
+            if (lw->currentItem())
+                switchToCurrentItem();
             return true; // 不再传给列表（空格默认会触发 item 激活/选中变化）
         }
         if (this->isVisible() && key == Qt::Key_Escape) {
+            if (searchMode) {
+                setSearchMode(false);
+                return true;
+            }
             pinned = false;
             hide();
             return true;
@@ -1386,6 +1838,10 @@ bool Widget::eventFilter(QObject* watched, QEvent* event) {
         }
     }
     if (watched == lw && event->type() == QEvent::Wheel) {
+        if (cachedLayout == LayoutList) {
+            // 紧凑列表视图保留原生纵向滚轮滚动体验
+            return false;
+        }
         auto* wheelEvent = static_cast<QWheelEvent*>(event);
         // 命中判定用 viewport 坐标（与点击路径同一纪律）：滚轮事件可能以 lw 为接收者，
         // 其 position() 为 lw 坐标，与 itemAt() 所需 viewport 坐标相差一个 frameWidth

@@ -205,8 +205,17 @@ void SettingsDialog::setupUi() {
         QStringLiteral("关闭")
     }, cardThumb);
 
+    auto* lblLayoutMode = new QLabel(QStringLiteral("切换器布局模式"), cardThumb);
+    lblLayoutMode->setObjectName("label_dim");
+    m_layoutSeg = new MacSegmentedControl({
+        QStringLiteral("经典图标网格 (推荐)"),
+        QStringLiteral("紧凑列表视图")
+    }, cardThumb);
+
     layoutThumb->addLayout(headerThumbRow);
     layoutThumb->addWidget(m_thumbnailSeg);
+    layoutThumb->addWidget(lblLayoutMode);
+    layoutThumb->addWidget(m_layoutSeg);
     contentLayout->addWidget(cardThumb);
 
     // 卡片 4：弹出任务窗口颜色（默认深色，独立于托盘菜单主题）
@@ -299,6 +308,15 @@ void SettingsDialog::setupUi() {
     layoutBehavior->addLayout(headerBehaviorRow);
     layoutBehavior->addWidget(m_switchBehaviorSeg);
     layoutBehavior->addLayout(fullscreenRow);
+
+    auto* lblDesktopScope = new QLabel(QStringLiteral("虚拟桌面窗口范围"), cardBehavior);
+    lblDesktopScope->setObjectName("label_dim");
+    m_desktopScopeSeg = new MacSegmentedControl({
+        QStringLiteral("仅当前桌面 (推荐)"),
+        QStringLiteral("显示所有桌面")
+    }, cardBehavior);
+    layoutBehavior->addWidget(lblDesktopScope);
+    layoutBehavior->addWidget(m_desktopScopeSeg);
     contentLayout->addWidget(cardBehavior);
 
     // 卡片 5：界面外观主题（仅作用于系统托盘右键弹出窗口）
@@ -426,6 +444,14 @@ void SettingsDialog::setupUi() {
         CFG.setThumbnailMode(static_cast<ThumbnailMode>(index));
     });
 
+    connect(m_layoutSeg, &MacSegmentedControl::currentIndexChanged, this, [](int index) {
+        CFG.setSwitcherLayout(index == 1 ? LayoutList : LayoutGrid);
+    });
+
+    connect(m_desktopScopeSeg, &MacSegmentedControl::currentIndexChanged, this, [](int index) {
+        CFG.setVirtualDesktopScope(index == 1 ? AllDesktops : CurrentDesktopOnly);
+    });
+
     connect(m_editConfigBtn, &QPushButton::clicked, this, [] {
         CFG.editConfigFile();
     });
@@ -520,6 +546,8 @@ void SettingsDialog::showEvent(QShowEvent* event) {
         const QSignalBlocker b6(m_ignoreFullscreenSwitch);
         const QSignalBlocker b7(m_themeSeg);
         const QSignalBlocker b8(m_thumbnailSeg);
+        const QSignalBlocker b9(m_layoutSeg);
+        const QSignalBlocker b10(m_desktopScopeSeg);
 
         m_startupSwitch->setChecked(Startup::isOn(), false);
         m_monitorSeg->setCurrentIndex(CFG.getDisplayMonitor() == MouseMonitor ? 0 : 1, false);
@@ -530,11 +558,13 @@ void SettingsDialog::showEvent(QShowEvent* event) {
         m_glassStyleSeg->setCurrentIndex(CFG.getGlassStyle() == GlassTinted ? 1 : 0, false);
         m_switchBehaviorSeg->setCurrentIndex(CFG.getSwitchBehavior() == SwitchReleaseAlt ? 1 : 0, false);
         m_ignoreFullscreenSwitch->setChecked(CFG.getIgnoreFullscreenApps(), false);
+        m_desktopScopeSeg->setCurrentIndex(CFG.getVirtualDesktopScope() == AllDesktops ? 1 : 0, false);
 
         const auto theme = CFG.getThemeMode();
         const int themeIdx = (theme == ThemeAuto) ? 0 : ((theme == ThemeLight) ? 1 : 2);
         m_themeSeg->setCurrentIndex(themeIdx, false);
         m_thumbnailSeg->setCurrentIndex(static_cast<int>(CFG.getThumbnailMode()), false);
+        m_layoutSeg->setCurrentIndex(CFG.getSwitcherLayout() == LayoutList ? 1 : 0, false);
     }
 
     // 视觉美学自适应计算窗口高度，消除滚轮滚动

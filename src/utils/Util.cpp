@@ -8,6 +8,7 @@
 #include "utils/QtWin.h"
 #include <commoncontrols.h>
 #include <ShObjIdl_core.h>
+#include <shobjidl.h>
 #include <QDomDocument>
 #include <QPainter>
 #include <QPainterPath>
@@ -59,11 +60,16 @@ namespace Util {
         return QString::fromWCharArray(className);
     }
 
-    /// 判断窗口是否被隐藏，与IsWindowVisible不同，两者需要同时判断（疑惑）
+    /// 获取窗口的 DWM_CLOAKED 原因标志（0=可见；DWM_CLOAKED_APP/SHELL/INHERITED）
+    DWORD getWindowCloakedReason(HWND hwnd) {
+        DWORD cloaked = 0;
+        const HRESULT hr = DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, &cloaked, sizeof(cloaked));
+        return SUCCEEDED(hr) ? cloaked : 0;
+    }
+
+    /// 判断窗口是否被隐藏，与IsWindowVisible不同，两者需要同时判断
     bool isWindowCloaked(HWND hwnd) {
-        BOOL isCloaked = false; // ! bool 会造成参数错误，导致本函数恒定false; bool & BOOL字节数不同，调试模式下 LLDB一栏会报错！ 非调试看不出来
-        auto rt = DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, &isCloaked, sizeof(isCloaked));
-        return rt == S_OK && isCloaked;
+        return getWindowCloakedReason(hwnd) != 0;
     }
 
     bool isProcessElevated(HANDLE hProcess) {
@@ -270,8 +276,13 @@ namespace Util {
     /// 将焦点从[自身]切换至[指定窗口]
     /// <br> 注意：如果自身没有焦点，可能失败 if without `force` arg
     void switchToWindow(HWND hwnd, bool force) {
+        const bool isOtherDesktop = (getWindowCloakedReason(hwnd) & DWM_CLOAKED_SHELL) != 0;
         if (IsIconic(hwnd))
             ShowWindow(hwnd, SW_RESTORE);
+        if (isOtherDesktop) {
+            // 跨虚拟桌面窗口先通过 SwitchToThisWindow 触发 Windows Shell 自动切换桌面
+            SwitchToThisWindow(hwnd, TRUE);
+        }
         const HWND prevForeground = GetForegroundWindow();
         if (force) { // 强制措施(hack)
             // 如果本进程没有前台窗口，则Windows不允许抢占焦点，此时需要hack技巧
@@ -327,64 +338,112 @@ namespace Util {
         LockSetForegroundWindow(LSFW_UNLOCK);
     }
 
+    namespace {
+        /// 校验被 Shell 隐藏的窗口是否确实属于另一个有效虚拟桌面（剔除挂起 UWP / 幽灵壳窗口）
+        bool isWindowOnAnotherVirtualDesktop(HWND hwnd, IVirtualDesktopManager* vdm) {
+            if (!vdm)
+                return false;
+            BOOL onCurrent = TRUE;
+            if (FAILED(vdm->IsWindowOnCurrentVirtualDesktop(hwnd, &onCurrent)) || onCurrent)
+                return false;
+            GUID desktopId = GUID_NULL;
+            if (FAILED(vdm->GetWindowDesktopId(hwnd, &desktopId)) || IsEqualGUID(desktopId, GUID_NULL))
+                return false;
+            return true;
+        }
+
+        bool isWindowAcceptableImpl(HWND hwnd,
+                                    bool skipVisibleCheck,
+                                    QString* pathOut,
+                                    QString* classOut,
+                                    bool includeOtherDesktops,
+                                    bool* isOnOtherDesktopOut,
+                                    IVirtualDesktopManager* vdm) {
+            // 1. 超高频快筛：绝大多数系统后台无用窗口没有标题，立即拒绝（纯内存属性查询，耗时 ~0.001ms）
+            if (GetWindowTextLengthW(hwnd) <= 0)
+                return false;
+
+            // 2. 样式快筛：工具窗口和无 APPWINDOW 标志的被拥有窗口排除在任务切换器之外
+            const LONG exStyle = GetWindowLongW(hwnd, GWL_EXSTYLE);
+            if (exStyle & WS_EX_TOOLWINDOW)
+                return false;
+            if (GetWindow(hwnd, GW_OWNER) && !(exStyle & WS_EX_APPWINDOW))
+                return false;
+
+            // 3. 可见性与 Cloaked 过滤（放在标题与样式之后，避免对无标题后台窗口发起昂贵的 DWM IPC）
+            if (!skipVisibleCheck && !IsWindowVisible(hwnd))
+                return false;
+
+            bool onOtherDesktop = false;
+            const DWORD cloaked = getWindowCloakedReason(hwnd);
+            if (cloaked != 0) {
+                if (!includeOtherDesktops)
+                    return false;
+                if ((cloaked & DWM_CLOAKED_SHELL) == 0 || (cloaked & DWM_CLOAKED_APP) != 0)
+                    return false;
+                CComPtr<IVirtualDesktopManager> localVdm;
+                IVirtualDesktopManager* activeVdm = vdm;
+                if (!activeVdm) {
+                    if (SUCCEEDED(CoCreateInstance(CLSID_VirtualDesktopManager, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&localVdm))))
+                        activeVdm = localVdm.p;
+                }
+                if (!isWindowOnAnotherVirtualDesktop(hwnd, activeVdm))
+                    return false;
+                onOtherDesktop = true;
+            }
+
+            // 4. 类名获取与黑名单零堆分配初筛
+            wchar_t clsBuf[128] = {};
+            const int clsLen = GetClassNameW(hwnd, clsBuf, 128);
+            if (clsLen <= 0)
+                return false;
+
+            if (wcscmp(clsBuf, L"Progman") == 0 ||
+                wcscmp(clsBuf, L"WorkerW") == 0 ||
+                wcscmp(clsBuf, L"Shell_TrayWnd") == 0 ||
+                wcscmp(clsBuf, L"Windows.UI.Core.CoreWindow") == 0 ||
+                wcscmp(clsBuf, L"CEF-OSC-WIDGET") == 0 ||
+                wcsncmp(clsBuf, L"imestatuspop_classname{", 23) == 0) {
+                return false;
+            }
+
+            const QString className = QString::fromWCharArray(clsBuf, clsLen);
+            const QString path = getWindowProcessPath(hwnd, className);
+            if (path.isEmpty())
+                return false;
+
+            // 5. 路径与可执行文件名零堆分配过滤
+            if (path.compare(QLatin1String(R"(C:\Windows\System32\wscript.exe)"), Qt::CaseInsensitive) == 0)
+                return false;
+
+            const int slashIdx = path.lastIndexOf(QLatin1Char('\\'));
+            const QStringView fnView = (slashIdx >= 0) ? QStringView(path).sliced(slashIdx + 1) : QStringView(path);
+            if (fnView.compare(u"Nahimic3.exe", Qt::CaseInsensitive) == 0 ||
+                fnView.compare(u"Follower.exe", Qt::CaseInsensitive) == 0 ||
+                fnView.compare(u"QQ Follower.exe", Qt::CaseInsensitive) == 0) {
+                return false;
+            }
+
+            if (pathOut)
+                *pathOut = path;
+            if (classOut)
+                *classOut = className;
+            if (isOnOtherDesktopOut)
+                *isOnOtherDesktopOut = onOtherDesktop;
+            return true;
+        }
+    }
+
     /// filter HWND by some rules
     /// @param skipVisibleCheck skip IsWindowVisible check<br>
     /// 在窗口创建过程中，会触发 EVENT_SYSTEM_FOREGROUND，但是这瞬间 IsWindowVisible 为false
-    bool isWindowAcceptable(HWND hwnd, bool skipVisibleCheck, QString* pathOut, QString* classOut) {
-        // 1. 超高频快筛：绝大多数系统后台无用窗口没有标题，立即拒绝（纯内存属性查询，耗时 ~0.001ms）
-        if (GetWindowTextLengthW(hwnd) <= 0)
-            return false;
-
-        // 2. 样式快筛：工具窗口和无 APPWINDOW 标志的被拥有窗口排除在任务切换器之外
-        const LONG exStyle = GetWindowLongW(hwnd, GWL_EXSTYLE);
-        if (exStyle & WS_EX_TOOLWINDOW)
-            return false;
-        if (GetWindow(hwnd, GW_OWNER) && !(exStyle & WS_EX_APPWINDOW))
-            return false;
-
-        // 3. 可见性与 Cloaked 过滤（放在标题与样式之后，避免对无标题后台窗口发起昂贵的 DWM IPC）
-        if (!skipVisibleCheck && !IsWindowVisible(hwnd))
-            return false;
-        if (isWindowCloaked(hwnd))
-            return false;
-
-        // 4. 类名获取与黑名单零堆分配初筛
-        wchar_t clsBuf[128] = {};
-        const int clsLen = GetClassNameW(hwnd, clsBuf, 128);
-        if (clsLen <= 0)
-            return false;
-
-        if (wcscmp(clsBuf, L"Progman") == 0 ||
-            wcscmp(clsBuf, L"WorkerW") == 0 ||
-            wcscmp(clsBuf, L"Shell_TrayWnd") == 0 ||
-            wcscmp(clsBuf, L"Windows.UI.Core.CoreWindow") == 0 ||
-            wcscmp(clsBuf, L"CEF-OSC-WIDGET") == 0 ||
-            wcsncmp(clsBuf, L"imestatuspop_classname{", 23) == 0) {
-            return false;
-        }
-
-        const QString className = QString::fromWCharArray(clsBuf, clsLen);
-        const QString path = getWindowProcessPath(hwnd, className);
-        if (path.isEmpty())
-            return false;
-
-        // 5. 路径与可执行文件名零堆分配过滤
-        if (path.compare(QLatin1String(R"(C:\Windows\System32\wscript.exe)"), Qt::CaseInsensitive) == 0)
-            return false;
-
-        const int slashIdx = path.lastIndexOf(QLatin1Char('\\'));
-        const QStringView fnView = (slashIdx >= 0) ? QStringView(path).sliced(slashIdx + 1) : QStringView(path);
-        if (fnView.compare(u"Nahimic3.exe", Qt::CaseInsensitive) == 0 ||
-            fnView.compare(u"Follower.exe", Qt::CaseInsensitive) == 0 ||
-            fnView.compare(u"QQ Follower.exe", Qt::CaseInsensitive) == 0) {
-            return false;
-        }
-
-        if (pathOut)
-            *pathOut = path;
-        if (classOut)
-            *classOut = className;
-        return true;
+    bool isWindowAcceptable(HWND hwnd,
+                            bool skipVisibleCheck,
+                            QString* pathOut,
+                            QString* classOut,
+                            bool includeOtherDesktops,
+                            bool* isOnOtherDesktopOut) {
+        return isWindowAcceptableImpl(hwnd, skipVisibleCheck, pathOut, classOut, includeOtherDesktops, isOnOtherDesktopOut, nullptr);
     }
 
     namespace {
@@ -393,6 +452,9 @@ namespace Util {
             QList<HWND>* windowList;
             QHash<HWND, QString>* pathMap; // 可空
             QHash<HWND, QString>* classMap; // 可空
+            bool includeOtherDesktops = false;
+            QHash<HWND, bool>* otherDesktopMap = nullptr; // 可空
+            IVirtualDesktopManager* vdm = nullptr; // 栈生命周期绑定在 enumWindows 内
             QString path; // 当前窗口进程路径（回调内临时存放）
             QString className; // 当前窗口类名（回调内临时存放）
         };
@@ -402,19 +464,37 @@ namespace Util {
         auto* ctx = reinterpret_cast<EnumWindowsCtx*>(lParam);
         ctx->path.clear();
         ctx->className.clear();
-        if (isWindowAcceptable(hwnd, false, ctx->pathMap ? &ctx->path : nullptr, ctx->classMap ? &ctx->className : nullptr)) {
+        bool onOtherDesktop = false;
+        if (isWindowAcceptableImpl(hwnd,
+                                   false,
+                                   ctx->pathMap ? &ctx->path : nullptr,
+                                   ctx->classMap ? &ctx->className : nullptr,
+                                   ctx->includeOtherDesktops,
+                                   ctx->otherDesktopMap ? &onOtherDesktop : nullptr,
+                                   ctx->vdm)) {
             ctx->windowList->append(hwnd);
             if (ctx->pathMap)
                 ctx->pathMap->insert(hwnd, ctx->path);
             if (ctx->classMap)
                 ctx->classMap->insert(hwnd, ctx->className);
+            if (ctx->otherDesktopMap)
+                ctx->otherDesktopMap->insert(hwnd, onOtherDesktop);
         }
         return TRUE;
     }
 
-    QList<HWND> enumWindows(QHash<HWND, QString>* pathMap, QHash<HWND, QString>* classMap) {
+    QList<HWND> enumWindows(QHash<HWND, QString>* pathMap,
+                            QHash<HWND, QString>* classMap,
+                            bool includeOtherDesktops,
+                            QHash<HWND, bool>* otherDesktopMap) {
         QList<HWND> list;
-        EnumWindowsCtx ctx{&list, pathMap, classMap};
+        CComPtr<IVirtualDesktopManager> vdm;
+        if (includeOtherDesktops) {
+            if (FAILED(CoCreateInstance(CLSID_VirtualDesktopManager, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&vdm)))) {
+                qWarning() << "CoCreateInstance(CLSID_VirtualDesktopManager) failed; falling back to current desktop";
+            }
+        }
+        EnumWindowsCtx ctx{&list, pathMap, classMap, includeOtherDesktops, otherDesktopMap, vdm.p, {}, {}};
         // only enum top-level windows
         EnumWindows(EnumWindowsProc, reinterpret_cast<LPARAM>(&ctx));
         return list;
@@ -433,7 +513,10 @@ namespace Util {
     }
 
     // about 2ms
-    QList<HWND> listValidWindows(QHash<HWND, QString>* pathMap, QHash<HWND, QString>* classMap) {
+    QList<HWND> listValidWindows(QHash<HWND, QString>* pathMap,
+                                 QHash<HWND, QString>* classMap,
+                                 bool includeOtherDesktops,
+                                 QHash<HWND, bool>* otherDesktopMap) {
         qDebug() << "#List Valid Windows";
         static const bool isUserAdmin = IsUserAnAdmin(); // 和 isProcessElevated(GetCurrentProcess()) 好像没区别？
         // 非管理员模式下逐窗口的“高权限”探测（一次 OpenProcess 链）仅供诊断日志用：默认关闭，
@@ -441,7 +524,7 @@ namespace Util {
         static const bool logElevatedWindows = !isUserAdmin && qEnvironmentVariableIsSet("SWITCHTASK_LOG_ELEVATED");
         using namespace AppUtil;
         QList<HWND> list;
-        const auto winList = Util::enumWindows(pathMap, classMap);
+        const auto winList = Util::enumWindows(pathMap, classMap, includeOtherDesktops, otherDesktopMap);
         if (!logElevatedWindows)
             return winList; // 默认路径直接复用枚举结果（省去诊断用的二次复制；EnumWindows 不会给出空句柄）
         for (auto hwnd: winList) {

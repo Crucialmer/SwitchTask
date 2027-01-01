@@ -25,6 +25,7 @@ public:
     inline static std::atomic_bool s_altGroupActive{false};
     inline static std::atomic_bool s_releaseAltSwitch{false};
     inline static std::atomic_bool s_ignoreFullscreen{true};
+    inline static std::atomic_bool s_searchActive{false};
 
 private:
     std::thread m_thread;

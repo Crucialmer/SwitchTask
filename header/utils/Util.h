@@ -20,14 +20,33 @@ namespace Util {
     bool isTopMost(HWND hwnd);
     void switchToWindow(HWND hwnd, bool force = false);
     void bringWindowToTop(HWND hwnd, HWND hWndInsertAfter = HWND_TOPMOST);
+    /// 获取 DWM_CLOAKED 标志位原因（DWM_CLOAKED_APP / DWM_CLOAKED_SHELL / DWM_CLOAKED_INHERITED；0 表示未隐藏）
+    DWORD getWindowCloakedReason(HWND hwnd);
     /// @param pathOut 非空时输出窗口进程路径（枚举等场景已解析过时，调用方免去重复查询）
     /// @param classOut 非空时输出窗口类名（枚举时已取得，调用方免去再次查询）
-    bool isWindowAcceptable(HWND hwnd, bool skipVisibleCheck = false, QString* pathOut = nullptr, QString* classOut = nullptr);
+    /// @param includeOtherDesktops 为 true 时保留位于其他有效虚拟桌面的窗口（DWM_CLOAKED_SHELL）
+    /// @param isOnOtherDesktopOut 非空时输出该窗口是否位于其他虚拟桌面
+    bool isWindowAcceptable(HWND hwnd,
+                            bool skipVisibleCheck = false,
+                            QString* pathOut = nullptr,
+                            QString* classOut = nullptr,
+                            bool includeOtherDesktops = false,
+                            bool* isOnOtherDesktopOut = nullptr);
     /// @param pathMap 非空时填充 [hwnd] = 进程路径；@param classMap 非空时填充 [hwnd] = 类名（枚举时顺带取得）
-    QList<HWND> enumWindows(QHash<HWND, QString>* pathMap = nullptr, QHash<HWND, QString>* classMap = nullptr);
+    /// @param includeOtherDesktops 为 true 时枚举其他有效虚拟桌面上的窗口
+    /// @param otherDesktopMap 非空时填充 [hwnd] = 是否位于其他虚拟桌面
+    QList<HWND> enumWindows(QHash<HWND, QString>* pathMap = nullptr,
+                            QHash<HWND, QString>* classMap = nullptr,
+                            bool includeOtherDesktops = false,
+                            QHash<HWND, bool>* otherDesktopMap = nullptr);
     QList<HWND> enumChildWindows(HWND hwnd);
     /// @param pathMap 非空时填充 [hwnd] = 进程路径；@param classMap 非空时填充 [hwnd] = 类名（同上）
-    QList<HWND> listValidWindows(QHash<HWND, QString>* pathMap = nullptr, QHash<HWND, QString>* classMap = nullptr);
+    /// @param includeOtherDesktops 为 true 时包含其他有效虚拟桌面上的窗口
+    /// @param otherDesktopMap 非空时填充 [hwnd] = 是否位于其他虚拟桌面
+    QList<HWND> listValidWindows(QHash<HWND, QString>* pathMap = nullptr,
+                                 QHash<HWND, QString>* classMap = nullptr,
+                                 bool includeOtherDesktops = false,
+                                 QHash<HWND, bool>* otherDesktopMap = nullptr);
     QList<HWND> listValidWindows(const QString& exePath);
     QList<HWND> findTopWindows(const QString& className, const QString& title = QString());
     QIcon getJumboIcon(const QString& filePath);
