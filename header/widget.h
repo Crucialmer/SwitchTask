@@ -102,6 +102,8 @@ private:
     void toggleMinimizeCurrentItem();
     /// 循环选择（forward=true 下一个 / false 上一个）
     void cycleSelection(bool forward);
+    /// 直接选中并切换到指定索引行（1-9 / Alt+1-9 瞬切）
+    void selectAndSwitchRow(int row);
     /// 按窗口数与屏幕可用区动态计算自适应网格（支持多行让渡与关窗回弹恢复）
     void recomputeAdaptiveGrid(QScreen* screen, int count);
     /// 重新计算面板几何尺寸与居中位置（条目增减时维持 macOS 风格绝对对称）
@@ -153,8 +155,12 @@ private:
     QRectF quickSearchRect;
     int hoveredQuickBtn = 0; // 0=无, 1=最小化/还原, 2=关闭, 3=搜索
 
-    // --- v4.0 布局模式、即时搜索与入场淡入状态 ---
+    // --- v4.0 / v4.1 布局模式、零滚动多列、即时搜索与入场淡入状态 ---
     SwitcherLayout cachedLayout = LayoutGrid;
+    int listCols = 1;
+    int listRowsPerCol = 1;
+    bool listSplitHorizontal = false;
+    QRect listDividerRect;
     QList<WindowInfo> allWindows;
     QLineEdit* searchEdit = nullptr;
     bool searchMode = false;

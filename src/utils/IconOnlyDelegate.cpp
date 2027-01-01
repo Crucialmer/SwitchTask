@@ -1,8 +1,79 @@
 #include "utils/IconOnlyDelegate.h"
+#include "utils/CoreLogic.h"
 #include "utils/Util.h"
 #include "widget.h"
 #include <QFontMetrics>
 #include <QPen>
+
+namespace {
+void drawHighlightedText(QPainter* painter,
+                         const QRect& rect,
+                         const QString& rawText,
+                         const QFont& baseFont,
+                         const QColor& baseColor,
+                         const QColor& matchColor,
+                         const QString& query) {
+    if (rect.width() <= 2 || rawText.isEmpty())
+        return;
+
+    const QFontMetrics baseFm(baseFont);
+    const QString elided = baseFm.elidedText(rawText, Qt::ElideRight, rect.width());
+    if (query.trimmed().isEmpty()) {
+        painter->setFont(baseFont);
+        painter->setPen(baseColor);
+        painter->drawText(rect, Qt::AlignLeft | Qt::AlignVCenter, elided);
+        return;
+    }
+
+    const auto spans = CoreLogic::findMatchSpans(elided, query);
+    if (spans.isEmpty()) {
+        QColor dimmed = baseColor;
+        dimmed.setAlpha(qRound(dimmed.alpha() * 0.85));
+        painter->setFont(baseFont);
+        painter->setPen(dimmed);
+        painter->drawText(rect, Qt::AlignLeft | Qt::AlignVCenter, elided);
+        return;
+    }
+
+    QFont boldFont = baseFont;
+    boldFont.setWeight(QFont::Bold);
+    const QFontMetrics boldFm(boldFont);
+
+    painter->save();
+    painter->setClipRect(rect);
+    int x = rect.left();
+    int pos = 0;
+    const int total = static_cast<int>(elided.size());
+    for (const auto& sp : spans) {
+        if (sp.start > pos) {
+            const QString seg = elided.mid(pos, sp.start - pos);
+            QColor muted = baseColor;
+            muted.setAlpha(qRound(muted.alpha() * 0.80));
+            painter->setFont(baseFont);
+            painter->setPen(muted);
+            painter->drawText(QRect(x, rect.top(), rect.right() - x + 4, rect.height()), Qt::AlignLeft | Qt::AlignVCenter, seg);
+            x += baseFm.horizontalAdvance(seg);
+        }
+        const QString matchSeg = elided.mid(sp.start, sp.length);
+        painter->setFont(boldFont);
+        painter->setPen(matchColor);
+        painter->drawText(QRect(x, rect.top(), rect.right() - x + 4, rect.height()), Qt::AlignLeft | Qt::AlignVCenter, matchSeg);
+        x += boldFm.horizontalAdvance(matchSeg);
+        pos = sp.start + sp.length;
+        if (x > rect.right())
+            break;
+    }
+    if (pos < total && x <= rect.right()) {
+        const QString tail = elided.mid(pos);
+        QColor muted = baseColor;
+        muted.setAlpha(qRound(muted.alpha() * 0.80));
+        painter->setFont(baseFont);
+        painter->setPen(muted);
+        painter->drawText(QRect(x, rect.top(), rect.right() - x + 4, rect.height()), Qt::AlignLeft | Qt::AlignVCenter, tail);
+    }
+    painter->restore();
+}
+} // namespace
 
 // 方圆角（squircle）路径由 Util::squirclePath 提供（归一化尺寸缓存；超椭圆指数 n=5）
 
@@ -17,17 +88,20 @@ void IconOnlyDelegate::paint(QPainter* painter, const QStyleOptionViewItem& opti
     const bool isOtherDesktop = info.isOnOtherDesktop;
 
     if (m_listMode) {
-        // 紧凑列表视图（alt-tab-macos 风格）：连续圆角悬停底 + 28px 图标 + 标题/应用名 + 右侧状态胶囊
-        const QRectF rowRect = QRectF(option.rect).adjusted(1.5, 1.5, -1.5, -1.5);
+        const bool isCompact = (m_listRowH <= 28);
+        const qreal cornerR = isCompact ? 7.0 : 10.0;
+        const QRectF rowRect = QRectF(option.rect).adjusted(1.5, 1.0, -1.5, -1.0);
         if (!isSelected && (option.state & QStyle::State_MouseOver)) {
-            const QPainterPath hoverPath = Util::continuousRoundedRectPath(rowRect, 10.0);
+            const QPainterPath hoverPath = Util::continuousRoundedRectPath(rowRect, cornerR);
             painter->setBrush(hoverColor);
             painter->setPen(hoverStrokeColor.alpha() > 0 ? QPen(hoverStrokeColor, 1.0) : Qt::NoPen);
             painter->drawPath(hoverPath);
         }
 
-        const int iconDim = 28;
-        QRect iconRect(option.rect.left() + 10, option.rect.top() + (option.rect.height() - iconDim) / 2, iconDim, iconDim);
+        // 左侧预留 3px 蓝光锚点余量，使图标绝不压住选中竖条
+        const int leftPad = isCompact ? 11 : 13;
+        const int iconDim = m_listIconDim;
+        QRect iconRect(option.rect.left() + leftPad, option.rect.top() + (option.rect.height() - iconDim) / 2, iconDim, iconDim);
         auto icon = qvariant_cast<QIcon>(index.data(Qt::DecorationRole));
         if (!icon.isNull()) {
             if (isMinimized)
@@ -36,13 +110,33 @@ void IconOnlyDelegate::paint(QPainter* painter, const QStyleOptionViewItem& opti
             painter->setOpacity(1.0);
         }
 
-        // 右侧状态胶囊（自右向左排布，预留宽度给标题省略）
-        int rightLimit = option.rect.right() - 10;
+        // 右侧元素自右向左排布：等宽数字键帽 (1-9) -> 状态胶囊 (跨桌面 / 已最小化)
+        int rightLimit = option.rect.right() - (isCompact ? 7 : 9);
+
+        if (index.row() >= 0 && index.row() < 9) {
+            const int capDim = isCompact ? 16 : 18;
+            const QRectF capRect(rightLimit - capDim, option.rect.top() + (option.rect.height() - capDim) * 0.5, capDim, capDim);
+            const QPainterPath capPath = Util::continuousRoundedRectPath(capRect, 5.0);
+            painter->setPen(QPen(m_isDark ? QColor(255, 255, 255, isSelected ? 64 : 34) : QColor(0, 0, 0, isSelected ? 42 : 22), 1.0));
+            painter->setBrush(m_isDark ? QColor(255, 255, 255, isSelected ? 30 : 14) : QColor(0, 0, 0, isSelected ? 18 : 9));
+            painter->drawPath(capPath);
+
+            QFont capFont;
+            capFont.setFamilies({QStringLiteral("Cascadia Mono"), QStringLiteral("Consolas"), QStringLiteral("Segoe UI Variable Text")});
+            capFont.setPixelSize(isCompact ? 9 : 10);
+            capFont.setWeight(QFont::DemiBold);
+            painter->setFont(capFont);
+            painter->setPen(m_isDark ? QColor(245, 245, 250, isSelected ? 245 : 175) : QColor(36, 36, 40, isSelected ? 235 : 165));
+            painter->drawText(capRect, Qt::AlignCenter, QString::number(index.row() + 1));
+            rightLimit = static_cast<int>(capRect.left()) - 6;
+        }
+
         auto drawPill = [&](const QString& text, int pillW, bool blueAccent) {
-            if (rightLimit - pillW < iconRect.right() + 60)
+            if (rightLimit - pillW < iconRect.right() + 54)
                 return;
-            const QRectF pillRect(rightLimit - pillW, option.rect.top() + (option.rect.height() - 20.0) * 0.5, pillW, 20.0);
-            const QPainterPath pillPath = Util::continuousRoundedRectPath(pillRect, 10.0);
+            const qreal pillH = isCompact ? 16.0 : 20.0;
+            const QRectF pillRect(rightLimit - pillW, option.rect.top() + (option.rect.height() - pillH) * 0.5, pillW, pillH);
+            const QPainterPath pillPath = Util::continuousRoundedRectPath(pillRect, pillH * 0.5);
             if (blueAccent) {
                 painter->setPen(QPen(m_isDark ? QColor(10, 132, 255, 125) : QColor(0, 122, 255, 95), 1.0));
                 painter->setBrush(m_isDark ? QColor(10, 132, 255, 58) : QColor(0, 122, 255, 28));
@@ -53,51 +147,77 @@ void IconOnlyDelegate::paint(QPainter* painter, const QStyleOptionViewItem& opti
             painter->drawPath(pillPath);
 
             QFont pillFont = painter->font();
-            pillFont.setPixelSize(10);
+            pillFont.setPixelSize(isCompact ? 9 : 10);
             pillFont.setWeight(QFont::Medium);
             painter->setFont(pillFont);
             painter->setPen(blueAccent
                 ? (m_isDark ? QColor(160, 210, 255, 240) : QColor(0, 96, 215, 235))
                 : (m_isDark ? QColor(245, 245, 248, 210) : QColor(48, 48, 52, 205)));
             painter->drawText(pillRect, Qt::AlignCenter, text);
-            rightLimit = static_cast<int>(pillRect.left()) - 6;
+            rightLimit = static_cast<int>(pillRect.left()) - 5;
         };
 
         if (isOtherDesktop)
-            drawPill(QStringLiteral("跨桌面"), 48, true);
+            drawPill(QStringLiteral("跨桌面"), isCompact ? 40 : 46, true);
         if (isMinimized)
-            drawPill(QStringLiteral("已最小化"), 54, false);
+            drawPill(QStringLiteral("已最小化"), isCompact ? 44 : 52, false);
 
-        // 中部标题与可选副标题
-        const int textLeft = iconRect.right() + 10;
+        // 中部标题与可选副标题（三级对比度阶梯 + 单色字重命中高亮）
+        const int textLeft = iconRect.right() + (isCompact ? 8 : 10);
         const int textW = qMax(0, rightLimit - textLeft);
         if (textW > 8) {
             const QString titleText = info.title.isEmpty() ? info.appName : info.title;
             const bool showSub = !info.appName.isEmpty() && info.appName.compare(titleText, Qt::CaseInsensitive) != 0;
 
-            QFont titleFont = painter->font();
-            titleFont.setPixelSize(13);
-            titleFont.setWeight(isSelected ? QFont::DemiBold : QFont::Medium);
-            painter->setFont(titleFont);
-            painter->setPen(m_isDark ? QColor(245, 245, 250, isSelected ? 255 : 228) : QColor(24, 24, 28, isSelected ? 255 : 225));
-            const QFontMetrics titleFm(titleFont);
-            const QString elidedTitle = titleFm.elidedText(titleText, Qt::ElideRight, textW);
+            const QColor titleColor = isSelected
+                ? (m_isDark ? QColor(0xF8, 0xF8, 0xFC, 255) : QColor(0x12, 0x12, 0x16, 255))
+                : (m_isDark ? QColor(245, 245, 250, 210) : QColor(24, 24, 28, 210));
+            const QColor matchColor = isSelected
+                ? (m_isDark ? QColor(0x64, 0xD2, 0xFF, 255) : QColor(0x00, 0x66, 0xD6, 255))
+                : (m_isDark ? QColor(0x5A, 0xC8, 0xFA, 255) : QColor(0x00, 0x7A, 0xFF, 255));
+            const QColor subColor = m_isDark ? QColor(235, 235, 245, 132) : QColor(60, 60, 67, 140);
 
-            if (showSub) {
-                const QRect titleRect(textLeft, option.rect.top() + 5, textW, 18);
-                painter->drawText(titleRect, Qt::AlignLeft | Qt::AlignVCenter, elidedTitle);
+            if (m_listTwoLine && showSub) {
+                QFont titleFont = painter->font();
+                titleFont.setPixelSize(m_listRowH >= 40 ? 13 : 12);
+                titleFont.setWeight(isSelected ? QFont::DemiBold : QFont::Medium);
+                const int titleH = m_listRowH >= 40 ? 18 : 16;
+                const int subH = m_listRowH >= 40 ? 15 : 13;
+                const int topPad = qMax(2, (option.rect.height() - titleH - subH) / 2);
+                const QRect titleRect(textLeft, option.rect.top() + topPad, textW, titleH);
+                drawHighlightedText(painter, titleRect, titleText, titleFont, titleColor, matchColor, m_searchQuery);
 
                 QFont subFont = painter->font();
-                subFont.setPixelSize(11);
+                subFont.setPixelSize(m_listRowH >= 40 ? 11 : 10);
                 subFont.setWeight(QFont::Normal);
-                painter->setFont(subFont);
-                painter->setPen(m_isDark ? QColor(235, 235, 245, 145) : QColor(60, 60, 67, 155));
-                const QFontMetrics subFm(subFont);
-                const QRect subRect(textLeft, option.rect.top() + 23, textW, 15);
-                painter->drawText(subRect, Qt::AlignLeft | Qt::AlignVCenter, subFm.elidedText(info.appName, Qt::ElideRight, textW));
+                const QRect subRect(textLeft, titleRect.bottom() + 1, textW, subH);
+                drawHighlightedText(painter, subRect, info.appName, subFont, subColor, matchColor, m_searchQuery);
             } else {
-                const QRect titleRect(textLeft, option.rect.top(), textW, option.rect.height());
-                painter->drawText(titleRect, Qt::AlignLeft | Qt::AlignVCenter, elidedTitle);
+                QFont titleFont = painter->font();
+                titleFont.setPixelSize(m_listRowH >= 28 ? 12 : 11);
+                titleFont.setWeight(isSelected ? QFont::DemiBold : QFont::Medium);
+                if (!m_listTwoLine && showSub) {
+                    const QFontMetrics titleFm(titleFont);
+                    const int titleNaturalW = titleFm.horizontalAdvance(titleText);
+                    const int remainW = textW - titleNaturalW;
+                    if (remainW >= 64) {
+                        const QRect titleRect(textLeft, option.rect.top(), titleNaturalW + 2, option.rect.height());
+                        drawHighlightedText(painter, titleRect, titleText, titleFont, titleColor, matchColor, m_searchQuery);
+
+                        QFont subFont = painter->font();
+                        subFont.setPixelSize(m_listRowH >= 28 ? 11 : 10);
+                        subFont.setWeight(QFont::Normal);
+                        const QString subInline = QStringLiteral(" · ") + info.appName;
+                        const QRect subRect(textLeft + titleNaturalW + 2, option.rect.top(), textW - titleNaturalW - 2, option.rect.height());
+                        drawHighlightedText(painter, subRect, subInline, subFont, subColor, matchColor, m_searchQuery);
+                    } else {
+                        const QRect titleRect(textLeft, option.rect.top(), textW, option.rect.height());
+                        drawHighlightedText(painter, titleRect, titleText, titleFont, titleColor, matchColor, m_searchQuery);
+                    }
+                } else {
+                    const QRect titleRect(textLeft, option.rect.top(), textW, option.rect.height());
+                    drawHighlightedText(painter, titleRect, titleText, titleFont, titleColor, matchColor, m_searchQuery);
+                }
             }
         }
 

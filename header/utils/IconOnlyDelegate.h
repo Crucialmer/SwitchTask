@@ -12,6 +12,10 @@ class IconOnlyDelegate : public QStyledItemDelegate {
     QColor hoverStrokeColor;
     bool m_isDark = true;
     bool m_listMode = false;
+    int m_listRowH = 44;
+    int m_listIconDim = 28;
+    bool m_listTwoLine = true;
+    QString m_searchQuery;
 
 public:
     explicit IconOnlyDelegate(QObject* parent,
@@ -34,6 +38,16 @@ public:
 
     void setListMode(bool listMode) {
         m_listMode = listMode;
+    }
+
+    void setListDensity(int rowH, int iconDim, bool twoLine) {
+        m_listRowH = rowH;
+        m_listIconDim = iconDim;
+        m_listTwoLine = twoLine;
+    }
+
+    void setSearchQuery(const QString& query) {
+        m_searchQuery = query;
     }
 
     void paint(QPainter* painter, const QStyleOptionViewItem& option, const QModelIndex& index) const override;

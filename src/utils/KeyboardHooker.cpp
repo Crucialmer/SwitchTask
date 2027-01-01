@@ -191,49 +191,66 @@ LRESULT CALLBACK keyboardProc(int nCode, WPARAM wParam, LPARAM lParam) {
                 const bool shiftPressed = verifyModifier(s_shiftDown, VK_SHIFT);
                 int qtKey = 0;
                 if (!winPressed) {
+                    auto digitKeyFromVk = [](DWORD vk) -> int {
+                        if (vk >= '1' && vk <= '9') return Qt::Key_1 + static_cast<int>(vk - '1');
+                        if (vk >= VK_NUMPAD1 && vk <= VK_NUMPAD9) return Qt::Key_1 + static_cast<int>(vk - VK_NUMPAD1);
+                        return 0;
+                    };
                     if (searchActive) {
-                        // 搜索输入模式：放行字符、退格、方向左右、空格、IME 与剪贴板快捷键，仅拦截导航/确认/退出/关窗
-                        switch (pKeyBoard->vkCode) {
-                            case VK_TAB:    if (!isAltPressed && !ctrl) qtKey = Qt::Key_Tab; break;
-                            case VK_RETURN: if (!ctrl && isForeground) qtKey = Qt::Key_Return; break;
-                            case VK_ESCAPE: if (!ctrl) qtKey = Qt::Key_Escape; break;
-                            case VK_UP:     if (!ctrl) qtKey = Qt::Key_Up; break;
-                            case VK_DOWN:   if (!ctrl) qtKey = Qt::Key_Down; break;
-                            case 'W':
-                                if (isForeground && ctrl && !shiftPressed) {
-                                    s_wDown = true;
-                                    s_wDownAt = GetTickCount64();
-                                    qtKey = Qt::Key_W;
-                                }
-                                break;
-                            default: break;
+                        // 搜索输入模式：放行字符、退格、方向左右、空格、IME 与剪贴板快捷键，仅拦截导航/确认/退出/关窗与 Alt+1~9 直达
+                        if (isForeground && isAltPressed && !ctrl && !shiftPressed) {
+                            qtKey = digitKeyFromVk(pKeyBoard->vkCode);
+                        }
+                        if (!qtKey) {
+                            switch (pKeyBoard->vkCode) {
+                                case VK_TAB:    if (!isAltPressed && !ctrl) qtKey = Qt::Key_Tab; break;
+                                case VK_RETURN: if (!ctrl && isForeground) qtKey = Qt::Key_Return; break;
+                                case VK_ESCAPE: if (!ctrl) qtKey = Qt::Key_Escape; break;
+                                case VK_UP:     if (!ctrl) qtKey = Qt::Key_Up; break;
+                                case VK_DOWN:   if (!ctrl) qtKey = Qt::Key_Down; break;
+                                case 'W':
+                                    if (isForeground && ctrl && !shiftPressed) {
+                                        s_wDown = true;
+                                        s_wDownAt = GetTickCount64();
+                                        qtKey = Qt::Key_W;
+                                    }
+                                    break;
+                                default: break;
+                            }
                         }
                     } else {
-                        switch (pKeyBoard->vkCode) {
-                            // Alt 按住时 Tab/` 已由上方分支处理；Esc/方向键/Tab 即使弹窗抢焦点失败也保持可控
-                            case VK_TAB:    if (!isAltPressed && !ctrl) qtKey = Qt::Key_Tab; break;
-                            case VK_OEM_3:  if (!isAltPressed && !ctrl) qtKey = Qt::Key_QuoteLeft; break;
-                            case VK_OEM_2:  if (isForeground && !isAltPressed && !ctrl && !shiftPressed) qtKey = Qt::Key_Slash; break; // '/' 打开搜索
-                            case VK_RETURN: if (!ctrl && isForeground) qtKey = Qt::Key_Return; break; // 确认键有副作用：仅弹窗持有前台时接管（防止吞掉其他程序里的回车）
-                            case VK_SPACE:  if (!ctrl && isForeground) qtKey = Qt::Key_Space; break;
-                            case VK_ESCAPE: if (!ctrl) qtKey = Qt::Key_Escape; break; // Ctrl+Esc=开始菜单，放行
-                            case VK_UP:     if (!ctrl) qtKey = Qt::Key_Up; break;
-                            case VK_DOWN:   if (!ctrl) qtKey = Qt::Key_Down; break;
-                            case VK_LEFT:   if (!ctrl) qtKey = Qt::Key_Left; break;
-                            case VK_RIGHT:  if (!ctrl) qtKey = Qt::Key_Right; break;
-                            case 'F':       if (isForeground && !isAltPressed && ctrl && !shiftPressed) qtKey = Qt::Key_F; break; // Ctrl+F 打开搜索
-                            case 'H':       if (isForeground && !ctrl) qtKey = Qt::Key_Left; break;
-                            case 'J':       if (isForeground && !ctrl) qtKey = Qt::Key_Down; break;
-                            case 'K':       if (isForeground && !ctrl) qtKey = Qt::Key_Up; break;
-                            case 'L':       if (isForeground && !ctrl) qtKey = Qt::Key_Right; break;
-                            case 'W':
-                                if (isForeground && ctrl && !shiftPressed) { // Ctrl+Shift+W 是许多软件的快捷键：放行，勿吞
-                                    s_wDown = true;
-                                    s_wDownAt = GetTickCount64();
-                                    qtKey = Qt::Key_W;
-                                }
-                                break;
-                            default: break;
+                        if (isForeground && !ctrl && !shiftPressed) {
+                            qtKey = digitKeyFromVk(pKeyBoard->vkCode);
+                        }
+                        if (!qtKey) {
+                            switch (pKeyBoard->vkCode) {
+                                // Alt 按住时 Tab/` 已由上方分支处理；Esc/方向键/Tab 即使弹窗抢焦点失败也保持可控
+                                case VK_TAB:    if (!isAltPressed && !ctrl) qtKey = Qt::Key_Tab; break;
+                                case VK_OEM_3:  if (!isAltPressed && !ctrl) qtKey = Qt::Key_QuoteLeft; break;
+                                case VK_OEM_2:  if (isForeground && !isAltPressed && !ctrl && !shiftPressed) qtKey = Qt::Key_Slash; break; // '/' 打开搜索
+                                case VK_RETURN: if (!ctrl && isForeground) qtKey = Qt::Key_Return; break; // 确认键有副作用：仅弹窗持有前台时接管（防止吞掉其他程序里的回车）
+                                case VK_SPACE:  if (!ctrl && isForeground) qtKey = Qt::Key_Space; break;
+                                case VK_ESCAPE: if (!ctrl) qtKey = Qt::Key_Escape; break; // Ctrl+Esc=开始菜单，放行
+                                case VK_UP:     if (!ctrl) qtKey = Qt::Key_Up; break;
+                                case VK_DOWN:   if (!ctrl) qtKey = Qt::Key_Down; break;
+                                case VK_LEFT:   if (!ctrl) qtKey = Qt::Key_Left; break;
+                                case VK_RIGHT:  if (!ctrl) qtKey = Qt::Key_Right; break;
+                                case VK_HOME:   if (!isAltPressed && !ctrl) qtKey = Qt::Key_Home; break;
+                                case VK_END:    if (!isAltPressed && !ctrl) qtKey = Qt::Key_End; break;
+                                case 'F':       if (isForeground && !isAltPressed && ctrl && !shiftPressed) qtKey = Qt::Key_F; break; // Ctrl+F 打开搜索
+                                case 'H':       if (isForeground && !ctrl) qtKey = Qt::Key_Left; break;
+                                case 'J':       if (isForeground && !ctrl) qtKey = Qt::Key_Down; break;
+                                case 'K':       if (isForeground && !ctrl) qtKey = Qt::Key_Up; break;
+                                case 'L':       if (isForeground && !ctrl) qtKey = Qt::Key_Right; break;
+                                case 'W':
+                                    if (isForeground && ctrl && !shiftPressed) { // Ctrl+Shift+W 是许多软件的快捷键：放行，勿吞
+                                        s_wDown = true;
+                                        s_wDownAt = GetTickCount64();
+                                        qtKey = Qt::Key_W;
+                                    }
+                                    break;
+                                default: break;
+                            }
                         }
                     }
                 }
@@ -241,6 +258,8 @@ LRESULT CALLBACK keyboardProc(int nCode, WPARAM wParam, LPARAM lParam) {
                     Qt::KeyboardModifiers mods = shiftPressed ? Qt::ShiftModifier : Qt::NoModifier;
                     if (qtKey == Qt::Key_Tab)
                         mods |= Qt::AltModifier; // 无修饰键的 Tab 会被 QWidget::event 当焦点切换吞掉，带 Alt 可绕过
+                    if (qtKey >= Qt::Key_1 && qtKey <= Qt::Key_9 && isAltPressed)
+                        mods |= Qt::AltModifier; // Alt+1~9 直达保留 Alt 修饰键，兼容搜索模式下放行
                     if (qtKey == Qt::Key_W || qtKey == Qt::Key_F)
                         mods |= Qt::ControlModifier; // 仅 W/F 在 ctrl 按下时被拦截
                     QApplication::postEvent(targetWidget, new QKeyEvent(QEvent::KeyPress, qtKey, mods));

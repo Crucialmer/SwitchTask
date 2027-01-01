@@ -137,61 +137,112 @@ void testMatchesWindowFilter() {
     CHECK(!CoreLogic::matchesWindowFilter(QStringLiteral("不存在"), title, exe, desc));
 }
 
+void testFindMatchSpans() {
+    CHECK(CoreLogic::findMatchSpans(QStringLiteral("GitHub"), QStringLiteral("")).isEmpty());
+    CHECK(CoreLogic::findMatchSpans(QStringLiteral(""), QStringLiteral("git")).isEmpty());
+    CHECK(CoreLogic::findMatchSpans(QStringLiteral("GitHub"), QStringLiteral("xyz")).isEmpty());
+
+    {
+        const auto s = CoreLogic::findMatchSpans(QStringLiteral("GitHub - SwitchTask"), QStringLiteral("git task"));
+        CHECK(s.size() == 2);
+        CHECK(s.at(0).start == 0 && s.at(0).length == 3);
+        CHECK(s.at(1).start == 15 && s.at(1).length == 4);
+    }
+    // 重叠与相邻区间合并
+    {
+        const auto s = CoreLogic::findMatchSpans(QStringLiteral("abcdef"), QStringLiteral("abc bcd cd e"));
+        CHECK(s.size() == 1);
+        CHECK(s.at(0).start == 0 && s.at(0).length == 5);
+    }
+    // 中文 Unicode
+    {
+        const auto s = CoreLogic::findMatchSpans(QStringLiteral("中文文档 - Chrome"), QStringLiteral("文档 chrome"));
+        CHECK(s.size() == 2);
+        CHECK(s.at(0).start == 2 && s.at(0).length == 2);
+        CHECK(s.at(1).start == 7 && s.at(1).length == 6);
+    }
+}
+
 void testCompactListMetrics() {
-    // 1. 1080p 横屏左右分栏
+    // 1. 1080p 横屏 6 窗口：单列 44px 舒展双行
     {
-        const auto m = CoreLogic::computeCompactListMetrics(1920, 1032, 8, true, 24, 24, false);
+        const auto m = CoreLogic::computeCompactListMetrics(1920, 1032, 6, true, 24, 24, false);
         CHECK(m.splitHorizontal);
-        CHECK(m.stageW >= 240);
-        CHECK(m.stageH == m.listH);
-        CHECK(m.panelW <= 1920);
-        CHECK(m.panelH <= 1032);
+        CHECK(m.cols == 1 && m.rowH == 44 && m.twoLine);
+        CHECK(m.cols * m.rowsPerCol >= 6);
+        CHECK(m.panelW <= 1920 && m.panelH <= 1032);
     }
-    // 2. 1080×1920 竖屏（>=900 横向可用，仍应满足边界不超屏）
+    // 2. 1080p 横屏 18 窗口：单列 44px 伸展全显示（零滚动）
     {
-        const auto m = CoreLogic::computeCompactListMetrics(1080, 1872, 6, true, 24, 24, true);
-        CHECK(m.panelW <= 1080);
-        CHECK(m.panelH <= 1872);
-        CHECK(m.rowW >= 240);
+        const auto m = CoreLogic::computeCompactListMetrics(1920, 1032, 18, true, 24, 24, false);
+        CHECK(m.splitHorizontal);
+        CHECK(m.cols == 1 && m.rowH == 44 && m.twoLine);
+        CHECK(m.cols * m.rowsPerCol >= 18);
+        CHECK(m.panelW <= 1920 && m.panelH <= 1032);
     }
-    // 3. 窄屏 < 900 上下堆叠
+    // 3. 1080p 横屏 23 窗口：单列 36px 紧凑双行（零滚动）
     {
-        const auto m = CoreLogic::computeCompactListMetrics(720, 1200, 6, true, 24, 24, false);
+        const auto m = CoreLogic::computeCompactListMetrics(1920, 1032, 23, true, 24, 24, false);
+        CHECK(m.splitHorizontal);
+        CHECK(m.cols == 1 && m.rowH == 36 && m.twoLine);
+        CHECK(m.cols * m.rowsPerCol >= 23);
+        CHECK(m.panelW <= 1920 && m.panelH <= 1032);
+    }
+    // 4. 1080p 横屏 30 窗口：单列 28px 极简单行（零滚动）
+    {
+        const auto m = CoreLogic::computeCompactListMetrics(1920, 1032, 30, true, 24, 24, false);
+        CHECK(m.splitHorizontal);
+        CHECK(m.cols == 1 && m.rowH == 28 && !m.twoLine);
+        CHECK(m.cols * m.rowsPerCol >= 30);
+        CHECK(m.panelW <= 1920 && m.panelH <= 1032);
+    }
+    // 5. 1080p 横屏 50 窗口：自动多列零滚动
+    {
+        const auto m = CoreLogic::computeCompactListMetrics(1920, 1032, 50, true, 24, 24, false);
+        CHECK(m.splitHorizontal);
+        CHECK(m.cols >= 2 && !m.twoLine);
+        CHECK(m.cols * m.rowsPerCol >= 50);
+        CHECK(m.panelW <= 1920 && m.panelH <= 1032);
+    }
+    // 6. 1080p 横屏 90 窗口：极端多窗口零滚动
+    {
+        const auto m = CoreLogic::computeCompactListMetrics(1920, 1032, 90, true, 24, 24, true);
+        CHECK(m.cols >= 3);
+        CHECK(m.cols * m.rowsPerCol >= 90);
+        CHECK(m.panelW <= 1920 && m.panelH <= 1032);
+    }
+    // 7. 720×1200 窄屏竖向堆叠（零滚动）
+    {
+        const auto m = CoreLogic::computeCompactListMetrics(720, 1200, 12, true, 24, 24, false);
         CHECK(!m.splitHorizontal);
-        CHECK(m.stageW == m.rowW);
-        CHECK(m.stageH >= 160);
-        CHECK(m.panelW <= 720);
-        CHECK(m.panelH <= 1200);
+        CHECK(m.cols * m.rowsPerCol >= 12);
+        CHECK(m.panelW <= 720 && m.panelH <= 1200);
     }
-    // 4. 8K 超清屏
+    // 8. 8K 超清屏 12 & 60 窗口
     {
-        const auto m = CoreLogic::computeCompactListMetrics(7680, 4200, 12, true, 24, 24, true);
-        CHECK(m.splitHorizontal);
-        CHECK(m.rowW <= 420);
-        CHECK(m.stageW <= 860);
-        CHECK(m.panelW <= 7680);
-        CHECK(m.panelH <= 4200);
+        const auto m12 = CoreLogic::computeCompactListMetrics(7680, 4200, 12, true, 24, 24, true);
+        CHECK(m12.splitHorizontal && m12.cols == 1 && m12.rowH == 44);
+        CHECK(m12.panelW <= 7680 && m12.panelH <= 4200);
+
+        const auto m60 = CoreLogic::computeCompactListMetrics(7680, 4200, 60, true, 24, 24, true);
+        CHECK(m60.splitHorizontal && m60.cols * m60.rowsPerCol >= 60);
+        CHECK(m60.panelW <= 7680 && m60.panelH <= 4200);
     }
-    // 5. 搜索无结果 count=0 守卫
+    // 9. 搜索无结果 count=0 守卫
     {
         const auto m = CoreLogic::computeCompactListMetrics(1920, 1032, 0, true, 24, 24, true);
-        CHECK(m.visibleRows >= 1);
+        CHECK(m.rowsPerCol >= 1);
         CHECK(m.listH >= m.rowH);
         CHECK(m.panelH <= 1032);
     }
-    // 6. 35 窗口钳制滚动高度
+    // 10. 关闭缩略图 40 窗口自动多列零滚动
     {
-        const auto m = CoreLogic::computeCompactListMetrics(1920, 1032, 35, true, 24, 24, false);
-        CHECK(m.visibleRows < 35);
-        CHECK(m.panelH <= 1032);
-    }
-    // 7. 关闭缩略图 & 搜索栏高度差
-    {
-        const auto mNoSearch = CoreLogic::computeCompactListMetrics(1920, 1032, 5, false, 24, 24, false);
-        const auto mSearch = CoreLogic::computeCompactListMetrics(1920, 1032, 5, false, 24, 24, true);
-        CHECK(!mNoSearch.splitHorizontal);
-        CHECK(mNoSearch.stageW == 0 && mNoSearch.stageH == 0);
-        CHECK(mSearch.panelH == mNoSearch.panelH + 42);
+        const auto m = CoreLogic::computeCompactListMetrics(1920, 1032, 40, false, 24, 24, false);
+        CHECK(!m.splitHorizontal);
+        CHECK(m.stageW == 0 && m.stageH == 0);
+        CHECK(m.cols >= 2);
+        CHECK(m.cols * m.rowsPerCol >= 40);
+        CHECK(m.panelW <= 1920 && m.panelH <= 1032);
     }
 }
 
@@ -206,6 +257,7 @@ int main(int argc, char* argv[]) {
     testAdaptiveGrid();
     testExeBaseName();
     testMatchesWindowFilter();
+    testFindMatchSpans();
     testCompactListMetrics();
 
     if (g_failures > 0) {
