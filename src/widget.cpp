@@ -2305,7 +2305,7 @@ void Widget::updateStageThumbnailProperties() {
     const LONG srcW = rcSource.right - rcSource.left;
     const LONG srcH = rcSource.bottom - rcSource.top;
 
-    QRect contentRect = stageRect.adjusted(10, 10, -10, -10);
+    QRect contentRect = stageRect.adjusted(6, 6, -6, -6);
     QRect fitRect = contentRect;
     if (srcW > 0 && srcH > 0) {
         double aspect = static_cast<double>(srcW) / static_cast<double>(srcH);

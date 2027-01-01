@@ -318,23 +318,25 @@ namespace CoreLogic {
         if (isIntegrated && availW >= 900) {
             m.splitHorizontal = true;
             constexpr int gap = 18;
-            const int singleColW = qBound(300, qRound(availW * 0.27), 420);
-            const int desiredStageW = qBound(360, qRound(availW * 0.42), 860);
-            const int minStageW = qBound(260, qRound(availW * 0.28), 440);
+            const int singleColW = qBound(290, qRound(availW * 0.23), 420);
+            // 移除 860px 硬上限：让 1080p / 2K / 4K / 8K 紧凑列表同样拥有影院级大画幅预览舞台
+            const int desiredStageW = qMax(420, qRound(availW * 0.58));
+            const int minStageW = qMax(300, qRound(availW * 0.36));
             const int maxListH = qMax(120, maxBodyH - searchExtraH);
 
             if (effectiveCount * 28 <= maxListH) {
                 solveListFit(qMin(singleColW, maxInnerW - minStageW - gap), maxListH, singleColW);
-                m.stageW = qMax(240, qMin(desiredStageW, maxInnerW - m.listW - gap));
+                m.stageW = qMax(260, qMin(desiredStageW, maxInnerW - m.listW - gap));
             } else {
                 solveListFit(qMax(220, maxInnerW - minStageW - gap), maxListH, singleColW);
-                m.stageW = qBound(minStageW, maxInnerW - m.listW - gap, desiredStageW);
+                m.stageW = qMax(240, qMin(desiredStageW, maxInnerW - m.listW - gap));
             }
 
             const int leftColH = m.listH + searchExtraH;
-            const int minStageH = qMin(maxBodyH, qMax(240, qRound(m.stageW / 1.78)));
+            const int cinemaH = qMin(qRound(availH * 0.64), qRound(m.stageW / 1.72));
+            const int minStageH = qMin(maxBodyH, qMax(280, cinemaH));
             const int bodyH = qBound(minStageH, leftColH, maxBodyH);
-            m.stageH = qMin(bodyH, qMax(minStageH, qRound(m.stageW * 0.80)));
+            m.stageH = qMin(bodyH, qMax(minStageH, qRound(m.stageW * 0.78)));
             m.panelW = qMin(availW, marginLR * 2 + m.listW + gap + m.stageW);
             m.panelH = qMin(availH, chromeV + bodyH);
         } else {
@@ -342,7 +344,7 @@ namespace CoreLogic {
             const int singleColW = qMin(maxInnerW, qBound(320, qRound(availW * 0.46), 540));
             if (isIntegrated) {
                 m.stageW = qMin(maxInnerW, singleColW);
-                m.stageH = qBound(150, qRound(m.stageW / 1.78), qMax(150, availH / 3));
+                m.stageH = qBound(180, qRound(m.stageW / 1.72), qMax(180, qRound(availH * 0.40)));
             }
             const int stageExtraH = m.stageH > 0 ? (m.stageH + 14) : 0;
             const int maxListH = qMax(100, maxBodyH - searchExtraH - stageExtraH);
