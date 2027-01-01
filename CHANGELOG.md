@@ -4,6 +4,23 @@
 
 ---
 
+## [v4.1.1] - 2027-01-01
+
+紧急修复 `v4.1` 紧凑列表视图的字体污染与布局显示异常问题。
+
+### 🐛 Bug 修复
+
+- **修复前 9 行字体污染与中文基线/裁切问题（`IconOnlyDelegate`）**：
+  - 此前绘制数字键帽时修改了 `painter->font()`（`Cascadia Mono / Consolas`），导致前 9 行标题、副标题与胶囊错误继承等宽字体并在中文处回落宋体；现改为从 `option.font` 构建独立的基准 UI 字体（`Segoe UI Variable Text` + `Microsoft YaHei UI`），等宽字体仅局部用于键帽；
+  - 文本绘制统一启用 `Qt::TextSingleLine` 并清洗换行符，双行标题/副标题高度放宽至 `20px + 16px` 消除 100%–150% DPI 下缘切边。
+- **修复左栏显示错位、窄条与末行折列消失问题（`Widget` / `IconOnlyDelegate`）**：
+  - 重写 `IconOnlyDelegate::sizeHint()` 显式返回精确行宽高，杜绝依赖 Qt 默认尺寸推算；
+  - `applyLayoutModeToListWidget()` 仅在模式真正变化时调用 `setViewMode()`，避免反复重置 `gridSize` 产生无效 `QSize(-1, 44)`，并在紧凑列表下关闭 `uniformItemSizes` 脏缓存；
+  - 单列（`cols == 1`）与多列（`cols > 1`）彻底分离：单列禁用 `wrapping` 与 `gridSize` 走原生稳态竖向列表，多列与高度均预留 `+2px` 分数 DPI 容差；
+  - `relayoutGeometry()` 与 `showEvent()` 在更新选中聚光透镜前同步调用 `lw->doItemsLayout()`，并在视口 `Resize` 事件后实时重对齐透镜。
+
+---
+
 ## [v4.1] - 2027-01-01
 
 将「紧凑列表视图」全面升级为 **100% 零滚动自适应多列布局**，并融合 **Raycast / Alfred / Contexts** 标志性生产力与美学精修。

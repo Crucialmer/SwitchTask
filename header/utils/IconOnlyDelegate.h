@@ -12,9 +12,11 @@ class IconOnlyDelegate : public QStyledItemDelegate {
     QColor hoverStrokeColor;
     bool m_isDark = true;
     bool m_listMode = false;
+    int m_listColW = 340;
     int m_listRowH = 44;
     int m_listIconDim = 28;
     bool m_listTwoLine = true;
+    int m_gridCell = 80;
     QString m_searchQuery;
 
 public:
@@ -40,16 +42,22 @@ public:
         m_listMode = listMode;
     }
 
-    void setListDensity(int rowH, int iconDim, bool twoLine) {
-        m_listRowH = rowH;
-        m_listIconDim = iconDim;
+    void setListDensity(int colW, int rowH, int iconDim, bool twoLine) {
+        m_listColW = qMax(140, colW);
+        m_listRowH = qMax(22, rowH);
+        m_listIconDim = qMax(14, iconDim);
         m_listTwoLine = twoLine;
+    }
+
+    void setGridCellSize(int cell) {
+        m_gridCell = qMax(32, cell);
     }
 
     void setSearchQuery(const QString& query) {
         m_searchQuery = query;
     }
 
+    QSize sizeHint(const QStyleOptionViewItem& option, const QModelIndex& index) const override;
     void paint(QPainter* painter, const QStyleOptionViewItem& option, const QModelIndex& index) const override;
 };
 

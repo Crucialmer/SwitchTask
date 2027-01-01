@@ -262,6 +262,7 @@ void Widget::showEvent(QShowEvent* event) {
     QWidget::showEvent(event);
     setWindowBlur(hWnd(), cachedTransparent);
     applyWindowContinuousRegion(hWnd(), QRectF(rect()), 24.0, devicePixelRatioF(), cachedTransparent);
+    if (lw) lw->doItemsLayout();
     updateSelectionLens(false);
 }
 
@@ -554,11 +555,13 @@ void Widget::setupLabelFont() {
 void Widget::applyLayoutModeToListWidget() {
     if (!lw) return;
     if (cachedLayout == LayoutList) {
-        lw->setViewMode(QListView::ListMode);
+        if (lw->viewMode() != QListView::ListMode)
+            lw->setViewMode(QListView::ListMode); // 仅在真正切换模式时调用，避免 Qt 将 gridSize 重置为 (-1,-1)
+        lw->setMovement(QListView::Static);
         lw->setFlow(QListView::TopToBottom);
-        lw->setWrapping(true); // 零滚动：超出单列高度时自动向左向右平衡分列
-        lw->setResizeMode(QListView::Adjust);
+        lw->setUniformItemSizes(false);
         lw->setFrameShape(QFrame::NoFrame);
+        lw->setContentsMargins(0, 0, 0, 0);
         lw->setSpacing(0);
         lw->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
         lw->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
@@ -570,8 +573,11 @@ void Widget::applyLayoutModeToListWidget() {
             }
         )"));
     } else {
-        lw->setViewMode(QListView::IconMode);
+        if (lw->viewMode() != QListView::IconMode)
+            lw->setViewMode(QListView::IconMode);
+        lw->setMovement(QListView::Static);
         lw->setFlow(QListView::LeftToRight);
+        lw->setUniformItemSizes(true);
         lw->setResizeMode(QListView::Fixed);
         lw->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
         lw->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
@@ -1257,6 +1263,8 @@ void Widget::recomputeAdaptiveGrid(QScreen* screen, int count) {
     );
 
     itemsPerRow = metrics.perRow;
+    if (iconDelegate)
+        iconDelegate->setGridCellSize(metrics.cell);
     const QSize newGrid(metrics.cell, metrics.cell);
     const bool gridChanged = (lw->gridSize() != newGrid);
     lw->setGridSize(newGrid);
@@ -1286,7 +1294,11 @@ void Widget::populateListFromWindows(const QList<WindowInfo>& windows, QScreen* 
         recomputeAdaptiveGrid(screen, windows.size());
     }
 
-    const QSize targetItemSize = (cachedLayout == LayoutList) ? QSize(lw->gridSize().width(), 44) : lw->gridSize();
+    const QSize curGrid = lw->gridSize();
+    const QSize targetItemSize = (cachedLayout == LayoutList)
+        ? QSize(curGrid.isValid() ? qMax(180, curGrid.width()) : 340,
+                curGrid.isValid() ? qMax(22, curGrid.height()) : 44)
+        : (curGrid.isValid() ? curGrid : QSize(80, 80));
 
     auto resolveIcon = [&](const WindowInfo& info) -> QIcon {
         QIcon icon;
@@ -1464,16 +1476,30 @@ void Widget::relayoutGeometry(QScreen* targetScreen) {
         itemsPerRow = m.cols;
 
         if (iconDelegate)
-            iconDelegate->setListDensity(m.rowH, m.iconSize, m.twoLine);
+            iconDelegate->setListDensity(m.colW, m.rowH, m.iconSize, m.twoLine);
         lw->setIconSize({m.iconSize, m.iconSize});
 
         const QSize cellSize(m.colW, m.rowH);
-        lw->setGridSize(cellSize);
-        for (int i = 0; i < lw->count(); ++i) {
-            if (auto* item = lw->item(i))
-                item->setSizeHint(cellSize);
+        if (m.cols == 1) {
+            // 纯单列竖向模式：禁用换行与 gridSize，彻底杜绝 DPI 误差导致末行折列裁切或宽度卡死
+            lw->setWrapping(false);
+            lw->setResizeMode(QListView::Fixed);
+            lw->setGridSize(QSize());
+            for (int i = 0; i < lw->count(); ++i) {
+                if (auto* item = lw->item(i))
+                    item->setSizeHint(cellSize);
+            }
+            lw->setFixedSize(m.listW, m.listH + 2);
+        } else {
+            lw->setWrapping(true);
+            lw->setResizeMode(QListView::Adjust);
+            lw->setGridSize(cellSize);
+            for (int i = 0; i < lw->count(); ++i) {
+                if (auto* item = lw->item(i))
+                    item->setSizeHint(cellSize);
+            }
+            lw->setFixedSize(m.listW + 2, m.listH + 2);
         }
-        lw->setFixedSize(m.listW, m.listH);
 
         QRect thisRect(0, 0, m.panelW, m.panelH);
         QPoint opticalCenter = availGeo.center();
@@ -1524,8 +1550,10 @@ void Widget::relayoutGeometry(QScreen* targetScreen) {
             }
         }
 
+        lw->doItemsLayout(); // 强制同步排版完成后再计算选中聚光透镜矩形，防止坐标错位
         showLabelForItem(lw->currentItem());
         updateSelectionLens(false);
+        lw->viewport()->update();
         if (this->isVisible() && lw->currentItem())
             updateThumbnailForCurrentItem();
         update();
@@ -1826,6 +1854,10 @@ QList<HWND> Widget::buildGroupWindowOrder(const QString& exePath) {
 }
 
 bool Widget::eventFilter(QObject* watched, QEvent* event) {
+    if (watched == lw->viewport() && event->type() == QEvent::Resize) {
+        updateSelectionLens(false);
+        return false;
+    }
     if (watched == searchEdit && event->type() == QEvent::KeyPress) {
         auto* keyEvent = static_cast<QKeyEvent*>(event);
         const auto key = keyEvent->key();
