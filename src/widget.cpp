@@ -406,15 +406,19 @@ void Widget::keyPressEvent(QKeyEvent* event) {
             return;
         }
     }
-    static const QHash<int, int> VimArrows = {
-        {Qt::Key_K, Qt::Key_Up},    // ↑
-        {Qt::Key_J, Qt::Key_Down},  // ↓
-        {Qt::Key_H, Qt::Key_Left},  // ←
-        {Qt::Key_L, Qt::Key_Right}, // →
+    static const QHash<int, int> LetterArrows = {
+        {Qt::Key_E, Qt::Key_Up},    // ESDF ↑
+        {Qt::Key_D, Qt::Key_Down},  // ESDF ↓
+        {Qt::Key_S, Qt::Key_Left},  // ESDF ←
+        {Qt::Key_F, Qt::Key_Right}, // ESDF →（Ctrl+F 已在上方打开搜索）
+        {Qt::Key_K, Qt::Key_Up},    // Vim ↑
+        {Qt::Key_J, Qt::Key_Down},  // Vim ↓
+        {Qt::Key_H, Qt::Key_Left},  // Vim ←
+        {Qt::Key_L, Qt::Key_Right}, // Vim →
     };
-    // Vim 键先行归一化为方向键（搜索模式下保持原始输入语义）
-    if (!searchMode) {
-        if (const int mapped = VimArrows.value(key, 0); mapped != 0)
+    // ESDF 与 Vim 键先行归一化为方向键（搜索模式及 Ctrl 组合键下保持原语义）
+    if (!searchMode && !(modifiers & Qt::ControlModifier)) {
+        if (const int mapped = LetterArrows.value(key, 0); mapped != 0)
             key = mapped;
     }
     if (key == Qt::Key_Return || key == Qt::Key_Enter) {

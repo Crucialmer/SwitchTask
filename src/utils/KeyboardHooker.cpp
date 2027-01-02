@@ -254,7 +254,15 @@ LRESULT CALLBACK keyboardProc(int nCode, WPARAM wParam, LPARAM lParam) {
                                 case VK_RIGHT:  if (!ctrl) qtKey = Qt::Key_Right; break;
                                 case VK_HOME:   if (!isAltPressed && !ctrl) qtKey = Qt::Key_Home; break;
                                 case VK_END:    if (!isAltPressed && !ctrl) qtKey = Qt::Key_End; break;
-                                case 'F':       if (isForeground && !isAltPressed && ctrl && !shiftPressed) qtKey = Qt::Key_F; break; // Ctrl+F 打开搜索
+                                case 'E':       if (isForeground && !ctrl) qtKey = Qt::Key_Up; break;    // ESDF 左手盲操 ↑
+                                case 'D':       if (isForeground && !ctrl) qtKey = Qt::Key_Down; break;  // ESDF 左手盲操 ↓
+                                case 'S':       if (isForeground && !ctrl) qtKey = Qt::Key_Left; break;  // ESDF 左手盲操 ←
+                                case 'F':
+                                    if (isForeground && !isAltPressed && ctrl && !shiftPressed)
+                                        qtKey = Qt::Key_F;      // Ctrl+F 打开搜索
+                                    else if (isForeground && !ctrl)
+                                        qtKey = Qt::Key_Right;  // ESDF 左手盲操 →
+                                    break;
                                 case 'H':       if (isForeground && !ctrl) qtKey = Qt::Key_Left; break;
                                 case 'J':       if (isForeground && !ctrl) qtKey = Qt::Key_Down; break;
                                 case 'K':       if (isForeground && !ctrl) qtKey = Qt::Key_Up; break;
