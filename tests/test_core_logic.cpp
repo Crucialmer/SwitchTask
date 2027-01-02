@@ -223,14 +223,19 @@ void testThumbCardMetrics() {
 
         const auto m6 = CoreLogic::computeThumbCardMetrics(1920, 1032, 6, 24, 24, 16, false);
         CHECK(m6.cols == 3 && m6.rows == 2);
+        CHECK(m6.headerH == 36);
     }
     // 2. 1080p 12 / 24 / 30 / 50 窗口：全场景零滚动且单卡保持可读
     for (int n : {12, 24, 30, 50}) {
         const auto m = CoreLogic::computeThumbCardMetrics(1920, 1032, n, 24, 24, 16, false);
         CHECK(m.cols * m.rows >= n);
         CHECK(m.panelW <= 1920 && m.panelH <= 1032);
+        CHECK(m.headerH >= 26 && m.headerH <= 36);
         if (n <= 30) {
             CHECK(m.cardW >= 140);
+        }
+        if (n == 50) {
+            CHECK(m.headerH <= 32);
         }
     }
     // 3. 2K / 4K / 8K / 720×1200 竖屏

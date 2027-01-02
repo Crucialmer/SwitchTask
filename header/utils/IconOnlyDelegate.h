@@ -16,7 +16,7 @@ class IconOnlyDelegate : public QStyledItemDelegate {
     int m_cardW = 228;
     int m_cardH = 44;
     int m_cardIconDim = 24;
-    int m_cardHeaderH = 30;
+    int m_cardHeaderH = 36;
     int m_gridCell = 80;
     bool m_thumbEnabled = true;
     QString m_searchQuery;

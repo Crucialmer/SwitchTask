@@ -159,7 +159,7 @@ private:
     SwitcherLayout cachedLayout = LayoutGrid;
     int cardCols = 1;
     int cardRows = 1;
-    int thumbCardHeaderH = 30;
+    int thumbCardHeaderH = 36;
     QHash<HWND, HTHUMBNAIL> cardThumbnails;
     QList<WindowInfo> allWindows;
     QLineEdit* searchEdit = nullptr;

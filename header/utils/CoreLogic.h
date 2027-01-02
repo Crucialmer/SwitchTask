@@ -323,7 +323,7 @@ namespace CoreLogic {
     struct ThumbCardGridMetrics {
         int cardW = 320;
         int cardH = 220;
-        int headerH = 30;
+        int headerH = 36;
         int cols = 1;
         int rows = 1;
         int listW = 320;
@@ -365,7 +365,9 @@ namespace CoreLogic {
             if (found && (wByCols < 110 || hByRows < 80))
                 continue;
 
-            const int hdrH = (wByCols >= 190 && hByRows >= 130) ? 30 : 24;
+            const int hdrH = (wByCols >= 260 && hByRows >= 190) ? 36
+                           : (wByCols >= 180 && hByRows >= 125) ? 32
+                           : 26;
             const int availThumbH = qMax(40, hByRows - hdrH);
             const int wByH = qRound(availThumbH * 1.68);
             const int candW = qMax(100, qMin(wByCols, wByH));

@@ -234,11 +234,19 @@ void IconOnlyDelegate::paint(QPainter* painter, const QStyleOptionViewItem& opti
             painter->drawPath(cardPath);
         }
 
-        // 卡片顶栏：[16px 图标] + 粗体标题 + [状态点] + [1-9 键帽]
+        // 卡片顶栏（三档随卡片尺寸自适应）：大卡 36/18/14px、中卡 32/16/13px、密集卡 26/14/12px
+        const bool isLargeCard = (m_cardHeaderH >= 35);
+        const bool isMediumCard = (!isLargeCard && m_cardHeaderH >= 30);
+        const int iconDim = isLargeCard ? 18 : (isMediumCard ? 16 : 14);
+        const int leftPad = isLargeCard ? 10 : (isMediumCard ? 8 : 7);
+        const int rightPad = isLargeCard ? 8 : (isMediumCard ? 7 : 6);
+        const int keycapDim = isLargeCard ? 18 : (isMediumCard ? 16 : 15);
+        const int iconTextGap = isLargeCard ? 7 : (isMediumCard ? 6 : 5);
+        const int titlePx = isLargeCard ? 14 : (isMediumCard ? 13 : 12);
+
         const qreal hdrTop = cardRect.top();
         const qreal hdrMidY = hdrTop + m_cardHeaderH * 0.5;
-        const int iconDim = 16;
-        QRect hdrIconRect(static_cast<int>(cardRect.left()) + 8,
+        QRect hdrIconRect(static_cast<int>(cardRect.left()) + leftPad,
                           static_cast<int>(hdrMidY) - iconDim / 2,
                           iconDim, iconDim);
         auto icon = qvariant_cast<QIcon>(index.data(Qt::DecorationRole));
@@ -246,8 +254,8 @@ void IconOnlyDelegate::paint(QPainter* painter, const QStyleOptionViewItem& opti
             icon.paint(painter, hdrIconRect);
         }
 
-        int rightLimit = static_cast<int>(cardRect.right()) - 7;
-        rightLimit = paintKeycap(rightLimit, hdrMidY, m_cardHeaderH <= 24 ? 15 : 16);
+        int rightLimit = static_cast<int>(cardRect.right()) - rightPad;
+        rightLimit = paintKeycap(rightLimit, hdrMidY, keycapDim);
 
         auto drawHdrDot = [&](const QColor& col) {
             if (rightLimit - 10 < hdrIconRect.right() + 28)
@@ -262,7 +270,7 @@ void IconOnlyDelegate::paint(QPainter* painter, const QStyleOptionViewItem& opti
         if (isMinimized)
             drawHdrDot(m_isDark ? QColor(255, 255, 255, 165) : QColor(0, 0, 0, 110));
 
-        const int textLeft = hdrIconRect.right() + 6;
+        const int textLeft = hdrIconRect.right() + iconTextGap;
         const int textW = qMax(0, rightLimit - textLeft);
         if (textW > 6) {
             const QString titleText = info.title.isEmpty() ? info.appName : info.title;
@@ -273,7 +281,7 @@ void IconOnlyDelegate::paint(QPainter* painter, const QStyleOptionViewItem& opti
                 ? (m_isDark ? QColor(0x7C, 0xC8, 0xFF, 255) : QColor(0x00, 0x5E, 0xC4, 255))
                 : (m_isDark ? QColor(0x64, 0xD2, 0xFF, 255) : QColor(0x00, 0x7A, 0xFF, 255));
             QFont titleFont = uiFont;
-            titleFont.setPixelSize(m_cardHeaderH <= 24 ? 11 : 12);
+            titleFont.setPixelSize(titlePx);
             titleFont.setWeight(QFont::Bold);
             const QRect titleRect(textLeft, static_cast<int>(hdrTop), textW, m_cardHeaderH);
             drawHighlightedText(painter, titleRect, titleText, titleFont, titleColor, matchColor, m_searchQuery);
