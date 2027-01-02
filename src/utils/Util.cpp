@@ -1311,38 +1311,56 @@ bool isTaskbarWindow(HWND hwnd) {
                 return;
             }
 
-            HWND hTray = FindWindowW(L"Shell_TrayWnd", nullptr);
-            if (!hTray || g_taskbarOrderShuttingDown.load()) {
+            QList<HWND> trayHwnds;
+            if (HWND hPrimary = FindWindowW(L"Shell_TrayWnd", nullptr)) {
+                trayHwnds.append(hPrimary);
+            }
+            HWND hSec = nullptr;
+            while ((hSec = FindWindowExW(nullptr, hSec, L"Shell_SecondaryTrayWnd", nullptr)) != nullptr) {
+                if (trayHwnds.size() >= 8)
+                    break;
+                if (IsWindowVisible(hSec))
+                    trayHwnds.append(hSec);
+            }
+            if (trayHwnds.isEmpty() || g_taskbarOrderShuttingDown.load()) {
                 pUia->Release();
                 if (SUCCEEDED(hrCo)) CoUninitialize();
                 return;
             }
 
-            RECT trayRc{};
-            GetWindowRect(hTray, &trayRc);
-            const bool vertical = (trayRc.bottom - trayRc.top) > (trayRc.right - trayRc.left);
+            struct RawBtn {
+                int pos = 0;
+                QString appId;
+                QString exeName;
+                QString label;
+            };
+            QList<RawBtn> allButtons;
+            QSet<QString> seenKeys;
 
-            IUIAutomationElement* pRoot = nullptr;
-            if (SUCCEEDED(pUia->ElementFromHandle(hTray, &pRoot)) && pRoot) {
-                VARIANT varType;
-                VariantInit(&varType);
-                varType.vt = VT_I4;
-                varType.lVal = UIA_ButtonControlTypeId;
+            VARIANT varType;
+            VariantInit(&varType);
+            varType.vt = VT_I4;
+            varType.lVal = UIA_ButtonControlTypeId;
 
-                IUIAutomationCondition* pCond = nullptr;
-                if (SUCCEEDED(pUia->CreatePropertyCondition(UIA_ControlTypePropertyId, varType, &pCond)) && pCond) {
+            IUIAutomationCondition* pCond = nullptr;
+            if (SUCCEEDED(pUia->CreatePropertyCondition(UIA_ControlTypePropertyId, varType, &pCond)) && pCond) {
+                for (HWND hTray : trayHwnds) {
+                    if (g_taskbarOrderShuttingDown.load())
+                        break;
+                    RECT trayRc{};
+                    GetWindowRect(hTray, &trayRc);
+                    const bool vertical = (trayRc.bottom - trayRc.top) > (trayRc.right - trayRc.left);
+
+                    IUIAutomationElement* pRoot = nullptr;
+                    if (FAILED(pUia->ElementFromHandle(hTray, &pRoot)) || !pRoot)
+                        continue;
+
                     IUIAutomationElementArray* pArr = nullptr;
                     if (SUCCEEDED(pRoot->FindAll(TreeScope_Descendants, pCond, &pArr)) && pArr) {
-                        struct RawBtn {
-                            int pos = 0;
-                            QString appId;
-                            QString exeName;
-                            QString label;
-                        };
-                        QList<RawBtn> rawButtons;
+                        QList<RawBtn> trayButtons;
                         int length = 0;
                         pArr->get_Length(&length);
-                        rawButtons.reserve(qMin(length, 64));
+                        trayButtons.reserve(qMin(length, 64));
 
                         for (int i = 0; i < length; ++i) {
                             if (g_taskbarOrderShuttingDown.load())
@@ -1369,7 +1387,7 @@ bool isTaskbarWindow(HWND hwnd) {
                                         SysFreeString(bName);
                                     }
                                     const QString normId = CoreLogic::normalizeTaskbarAppId(autoId);
-                                    rawButtons.append(RawBtn{
+                                    trayButtons.append(RawBtn{
                                         vertical ? static_cast<int>(rc.top) : static_cast<int>(rc.left),
                                         normId,
                                         CoreLogic::extractExeNameFromAppId(normId),
@@ -1380,24 +1398,32 @@ bool isTaskbarWindow(HWND hwnd) {
                             pEl->Release();
                         }
 
-                        if (!rawButtons.isEmpty() && !g_taskbarOrderShuttingDown.load()) {
-                            std::sort(rawButtons.begin(), rawButtons.end(), [](const RawBtn& a, const RawBtn& b) {
-                                return a.pos < b.pos;
-                            });
-                            QList<CoreLogic::TaskbarOrderEntry> next;
-                            next.reserve(rawButtons.size());
-                            for (int i = 0; i < rawButtons.size(); ++i) {
-                                const auto& rb = rawButtons.at(i);
-                                next.append(CoreLogic::TaskbarOrderEntry{rb.appId, rb.exeName, rb.label, i});
+                        std::sort(trayButtons.begin(), trayButtons.end(), [](const RawBtn& a, const RawBtn& b) {
+                            return a.pos < b.pos;
+                        });
+                        for (auto& rb : trayButtons) {
+                            const QString dedupKey = rb.appId + QLatin1Char('\n') + rb.label;
+                            if (!seenKeys.contains(dedupKey)) {
+                                seenKeys.insert(dedupKey);
+                                allButtons.append(std::move(rb));
                             }
-                            QMutexLocker locker(&taskbarOrderState().mutex);
-                            taskbarOrderState().entries = std::move(next);
                         }
                         pArr->Release();
                     }
-                    pCond->Release();
+                    pRoot->Release();
                 }
-                pRoot->Release();
+                pCond->Release();
+            }
+
+            if (!allButtons.isEmpty() && !g_taskbarOrderShuttingDown.load()) {
+                QList<CoreLogic::TaskbarOrderEntry> next;
+                next.reserve(allButtons.size());
+                for (int i = 0; i < allButtons.size(); ++i) {
+                    const auto& rb = allButtons.at(i);
+                    next.append(CoreLogic::TaskbarOrderEntry{rb.appId, rb.exeName, rb.label, i});
+                }
+                QMutexLocker locker(&taskbarOrderState().mutex);
+                taskbarOrderState().entries = std::move(next);
             }
 
             pUia->Release();

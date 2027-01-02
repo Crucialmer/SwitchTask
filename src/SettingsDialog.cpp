@@ -188,9 +188,9 @@ void SettingsDialog::setupUi() {
     textThumbLayout->setContentsMargins(0, 0, 0, 0);
     textThumbLayout->setSpacing(2);
 
-    auto* lblThumb = new QLabel(QStringLiteral("实时窗口缩略图预览"), cardThumb);
+    auto* lblThumb = new QLabel(QStringLiteral("切换器布局与实时预览"), cardThumb);
     lblThumb->setObjectName("label_section");
-    auto* descThumb = new QLabel(QStringLiteral("切换时展示窗口实时画面（DWM 硬件加速，零 CPU 占用）"), cardThumb);
+    auto* descThumb = new QLabel(QStringLiteral("默认采用缩略图卡片矩阵；DWM 硬件加速实时画面，零 CPU 占用"), cardThumb);
     descThumb->setObjectName("label_dim");
     descThumb->setWordWrap(true);
 
@@ -198,12 +198,6 @@ void SettingsDialog::setupUi() {
     textThumbLayout->addWidget(descThumb);
     headerThumbRow->addWidget(badgeThumb, 0, Qt::AlignVCenter);
     headerThumbRow->addLayout(textThumbLayout, 1);
-
-    m_thumbnailSeg = new MacSegmentedControl({
-        QStringLiteral("舞台集成 (推荐)"),
-        QStringLiteral("悬浮卡片"),
-        QStringLiteral("关闭")
-    }, cardThumb);
 
     auto* lblLayoutMode = new QLabel(QStringLiteral("切换器布局模式"), cardThumb);
     lblLayoutMode->setObjectName("label_dim");
@@ -213,10 +207,20 @@ void SettingsDialog::setupUi() {
         QStringLiteral("缩略图卡片 (推荐)")
     }, cardThumb);
 
+    auto* lblThumbMode = new QLabel(QStringLiteral("预览呈现方式（网格 / 胶囊生效；缩略图卡片选“关闭”可隐藏画面）"), cardThumb);
+    lblThumbMode->setObjectName("label_dim");
+    lblThumbMode->setWordWrap(true);
+    m_thumbnailSeg = new MacSegmentedControl({
+        QStringLiteral("舞台集成 (推荐)"),
+        QStringLiteral("悬浮卡片"),
+        QStringLiteral("关闭")
+    }, cardThumb);
+
     layoutThumb->addLayout(headerThumbRow);
-    layoutThumb->addWidget(m_thumbnailSeg);
     layoutThumb->addWidget(lblLayoutMode);
     layoutThumb->addWidget(m_layoutSeg);
+    layoutThumb->addWidget(lblThumbMode);
+    layoutThumb->addWidget(m_thumbnailSeg);
     contentLayout->addWidget(cardThumb);
 
     // 卡片 4：弹出任务窗口颜色（默认深色，独立于托盘菜单主题）

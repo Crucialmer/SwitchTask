@@ -28,6 +28,7 @@
 #include <QFontMetrics>
 #include <QLineEdit>
 #include <QScrollBar>
+#include <QToolTip>
 #include <QSet>
 #include <QHash>
 #include <algorithm>
@@ -51,6 +52,65 @@ static constexpr bool USE_WINDOW_ICON = false;
 // macOS 风格：图标单元格与底部标题的固定间距（垂直留白规则：图标顶边距 == 文字底边距，标题字号变化时底部留白随之调整）
 // 视觉上"图标底 → 文字顶"距离 = 图标内缩(8) + 本值；16 为增加呼吸感后的取值（原 8：选中项放大后观感偏紧）
 static constexpr int kCellLabelGap = 16;
+
+namespace {
+void annotateAppGroups(QList<WindowInfo>& list) {
+    for (int i = 0; i < list.size();) {
+        const QString gKey = !list.at(i).aumid.isEmpty()
+            ? list.at(i).aumid.toLower()
+            : list.at(i).exePath.toLower();
+        int j = i + 1;
+        while (j < list.size()) {
+            const QString nKey = !list.at(j).aumid.isEmpty()
+                ? list.at(j).aumid.toLower()
+                : list.at(j).exePath.toLower();
+            if (nKey != gKey) break;
+            ++j;
+        }
+        const int gSize = j - i;
+        for (int k = i; k < j; ++k) {
+            list[k].isGroupStart = (k == i);
+            list[k].groupSize = gSize;
+        }
+        i = j;
+    }
+}
+
+void reannotateListWidgetGroups(QListWidget* listWidget) {
+    if (!listWidget) return;
+    const int n = listWidget->count();
+    for (int i = 0; i < n;) {
+        auto* firstItem = listWidget->item(i);
+        const auto firstInfo = firstItem ? firstItem->data(Qt::UserRole).value<WindowInfo>() : WindowInfo{};
+        const QString gKey = !firstInfo.aumid.isEmpty()
+            ? firstInfo.aumid.toLower()
+            : firstInfo.exePath.toLower();
+        int j = i + 1;
+        while (j < n) {
+            auto* nextItem = listWidget->item(j);
+            const auto nextInfo = nextItem ? nextItem->data(Qt::UserRole).value<WindowInfo>() : WindowInfo{};
+            const QString nKey = !nextInfo.aumid.isEmpty()
+                ? nextInfo.aumid.toLower()
+                : nextInfo.exePath.toLower();
+            if (nKey != gKey) break;
+            ++j;
+        }
+        const int gSize = j - i;
+        for (int k = i; k < j; ++k) {
+            auto* item = listWidget->item(k);
+            if (!item) continue;
+            auto info = item->data(Qt::UserRole).value<WindowInfo>();
+            const bool start = (k == i);
+            if (info.isGroupStart != start || info.groupSize != gSize) {
+                info.isGroupStart = start;
+                info.groupSize = gSize;
+                item->setData(Qt::UserRole, QVariant::fromValue(info));
+            }
+        }
+        i = j;
+    }
+}
+} // namespace
 
 Widget::Widget(QWidget* parent) : QWidget(parent), ui(new Ui::Widget) {
     ui->setupUi(this);
@@ -210,8 +270,12 @@ Widget::Widget(QWidget* parent) : QWidget(parent), ui(new Ui::Widget) {
         if (cur) {
             showLabelForItem(cur);
             updateSelectionLens(this->isVisible());
-            if (cachedLayout == LayoutThumbCards && cardBadgeOverlay && cardBadgeOverlay->isVisible()) {
-                cardBadgeOverlay->setSelectedHwnd(cur->data(Qt::UserRole).value<WindowInfo>().hwnd);
+            if (cachedLayout == LayoutThumbCards) {
+                // 缩略图卡片模式下键盘切换焦点零 DWM IPC：仅同步选中透镜与角标高亮边框
+                if (cardBadgeOverlay && cardBadgeOverlay->isVisible()) {
+                    cardBadgeOverlay->setSelectedHwnd(cur->data(Qt::UserRole).value<WindowInfo>().hwnd);
+                }
+                return;
             }
             // 鼠标无按键移动（悬停快扫）走 16ms 合帧防抖，键盘切换即时同步缩略图
             const bool isHoverOnly = (QApplication::mouseButtons() == Qt::NoButton) && lw->viewport()->underMouse();
@@ -312,6 +376,7 @@ void Widget::hideEvent(QHideEvent* event) {
     if (lensAnim) lensAnim->stop();
     if (thumbCoalesceTimer) thumbCoalesceTimer->stop();
     lensCurrentRect = QRectF();
+    QToolTip::hideText();
     unsetCursor();
     hideThumbnails();
 }
@@ -748,6 +813,17 @@ void Widget::mouseMoveEvent(QMouseEvent* event) {
         hoveredQuickBtn = nextQuick;
         const QRect dirty = quickMinRect.united(quickCloseRect).united(quickSearchRect).toAlignedRect().adjusted(-4, -4, 4, 4);
         if (!dirty.isEmpty()) update(dirty);
+        if (nextQuick == 1) {
+            QToolTip::showText(event->globalPosition().toPoint(), QStringLiteral("最小化 / 还原选中窗口"), this);
+        } else if (nextQuick == 2) {
+            QToolTip::showText(event->globalPosition().toPoint(), QStringLiteral("关闭选中窗口 (Ctrl+W)"), this);
+        } else if (nextQuick == 3) {
+            QToolTip::showText(event->globalPosition().toPoint(),
+                               searchMode ? QStringLiteral("退出搜索 (Esc)") : QStringLiteral("搜索窗口 (/ 或 Ctrl+F)"),
+                               this);
+        } else {
+            QToolTip::hideText();
+        }
     }
 
     const bool inStage = this->isVisible() && nextQuick == 0 && !stageRect.isEmpty() && stageRect.contains(event->pos());
@@ -762,6 +838,7 @@ void Widget::mouseMoveEvent(QMouseEvent* event) {
 void Widget::leaveEvent(QEvent* event) {
     if (hoveredQuickBtn != 0) {
         hoveredQuickBtn = 0;
+        QToolTip::hideText();
         const QRect dirty = quickMinRect.united(quickCloseRect).united(quickSearchRect).toAlignedRect().adjusted(-4, -4, 4, 4);
         if (!dirty.isEmpty()) update(dirty);
     }
@@ -855,26 +932,7 @@ void Widget::applySearchFilter() {
             filtered.append(info);
         }
     }
-    // 重新标注过滤后连续同软件分组
-    for (int i = 0; i < filtered.size();) {
-        const QString gKey = !filtered.at(i).aumid.isEmpty()
-            ? filtered.at(i).aumid.toLower()
-            : filtered.at(i).exePath.toLower();
-        int j = i + 1;
-        while (j < filtered.size()) {
-            const QString nKey = !filtered.at(j).aumid.isEmpty()
-                ? filtered.at(j).aumid.toLower()
-                : filtered.at(j).exePath.toLower();
-            if (nKey != gKey) break;
-            ++j;
-        }
-        const int gSize = j - i;
-        for (int k = i; k < j; ++k) {
-            filtered[k].isGroupStart = (k == i);
-            filtered[k].groupSize = gSize;
-        }
-        i = j;
-    }
+    annotateAppGroups(filtered);
     populateListFromWindows(filtered, nullptr, filtered.isEmpty() ? -1 : 0, true);
     if (filtered.isEmpty()) {
         ui->label->clear();
@@ -1250,11 +1308,14 @@ void Widget::notifyWindowDestroyed(HWND hwnd) {
                     hide();
                 }
             } else {
+                annotateAppGroups(allWindows);
+                reannotateListWidgetGroups(lw);
                 relayoutGeometry();
                 if (auto* cur = lw->currentItem()) {
                     showLabelForItem(cur);
                     updateSelectionLens(false);
-                    updateThumbnailForCurrentItem();
+                    if (cachedLayout != LayoutThumbCards)
+                        updateThumbnailForCurrentItem();
                 }
             }
         }
@@ -1415,26 +1476,7 @@ QList<WindowInfo> Widget::prepareWindowList() {
         });
     }
 
-    // 标注连续同软件分组（用于卡片品牌色左侧锚点与组头高亮）
-    for (int i = 0; i < winList.size();) {
-        const QString gKey = !winList.at(i).aumid.isEmpty()
-            ? winList.at(i).aumid.toLower()
-            : winList.at(i).exePath.toLower();
-        int j = i + 1;
-        while (j < winList.size()) {
-            const QString nKey = !winList.at(j).aumid.isEmpty()
-                ? winList.at(j).aumid.toLower()
-                : winList.at(j).exePath.toLower();
-            if (nKey != gKey) break;
-            ++j;
-        }
-        const int gSize = j - i;
-        for (int k = i; k < j; ++k) {
-            winList[k].isGroupStart = (k == i);
-            winList[k].groupSize = gSize;
-        }
-        i = j;
-    }
+    annotateAppGroups(winList);
 
     return winList;
 }
@@ -2015,12 +2057,15 @@ void Widget::closeWindowItem(QListWidgetItem* item) {
         hide();
         return;
     }
-    // 实时重新排版并居中，保持对称外观，消除右侧空缺
+    // 实时重算同软件组首标记并重新排版居中，保持对称外观与品牌色锚点一致
+    annotateAppGroups(allWindows);
+    reannotateListWidgetGroups(lw);
     relayoutGeometry();
     if (auto* cur = lw->currentItem()) {
         showLabelForItem(cur);
         updateSelectionLens(false);
-        updateThumbnailForCurrentItem();
+        if (cachedLayout != LayoutThumbCards)
+            updateThumbnailForCurrentItem();
     }
 }
 
@@ -2057,8 +2102,17 @@ void Widget::toggleMinimizeCurrentItem() {
         info.isMinimized = true;
     }
     item->setData(Qt::UserRole, QVariant::fromValue(info));
+    for (auto& w : allWindows) {
+        if (w.hwnd == info.hwnd) {
+            w.isMinimized = info.isMinimized;
+            break;
+        }
+    }
     lw->viewport()->update();
-    updateThumbnailForCurrentItem();
+    if (cachedLayout == LayoutThumbCards)
+        syncCardThumbnails();
+    else
+        updateThumbnailForCurrentItem();
     update();
 }
 

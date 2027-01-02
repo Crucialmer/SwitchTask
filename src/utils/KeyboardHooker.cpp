@@ -133,6 +133,9 @@ LRESULT CALLBACK keyboardProc(int nCode, WPARAM wParam, LPARAM lParam) {
             if (isAltPressed && targetWidget) {
                 if (pKeyBoard->vkCode == VK_TAB) {
                     const bool isCtrlPressed = verifyModifier(s_ctrlDown, VK_CONTROL);
+                    const ULONGLONG nowMs = GetTickCount64();
+                    const ULONGLONG lastReqMs = Hooker::s_showRequestedAt.load(std::memory_order_acquire);
+                    const bool showRecentlyQueued = (lastReqMs != 0 && nowMs >= lastReqMs && (nowMs - lastReqMs) < 250);
                     if (!isPopupActive && shouldBypassForForeground()) {
                         return CallNextHookEx(nullptr, nCode, wParam, lParam);
                     }
@@ -140,18 +143,20 @@ LRESULT CALLBACK keyboardProc(int nCode, WPARAM wParam, LPARAM lParam) {
                         if (s_ctrlTabDown)
                             return 1; // 自动重复事件，忽略（只处理首次按下）
                         s_ctrlTabDown = true;
-                        // Ctrl+Alt+Tab：无论何种模式，松手后切换器均保持显示（pinned），Enter/点击确认，Esc 取消
+                        // Ctrl+Alt+Tab：与 Alt+Tab 统一为“呼出 / 再次按下关闭”切换开关（始终驻留）
                         qCDebug(lcHook) << "Ctrl+Alt+Tab detected!";
-                        Hooker::s_showRequestedAt.store(GetTickCount64(), std::memory_order_release);
-                        QMetaObject::invokeMethod(targetWidget, "requestShowPinned", Qt::QueuedConnection);
+                        if (isPopupActive || showRecentlyQueued) {
+                            Hooker::s_showRequestedAt.store(0, std::memory_order_release);
+                            QMetaObject::invokeMethod(targetWidget, "requestClose", Qt::QueuedConnection);
+                        } else {
+                            Hooker::s_showRequestedAt.store(nowMs, std::memory_order_release);
+                            QMetaObject::invokeMethod(targetWidget, "requestShowPinned", Qt::QueuedConnection);
+                        }
                         return 1; // 阻止事件传递（拦截系统的 Ctrl+Alt+Tab 固定切换器）
                     }
                     qCDebug(lcHook) << "Alt+Tab detected!";
                     const bool isShiftPressed = verifyModifier(s_shiftDown, VK_SHIFT);
                     const auto shiftModifier = isShiftPressed ? Qt::ShiftModifier : Qt::NoModifier;
-                    const ULONGLONG nowMs = GetTickCount64();
-                    const ULONGLONG lastReqMs = Hooker::s_showRequestedAt.load(std::memory_order_acquire);
-                    const bool showRecentlyQueued = (lastReqMs != 0 && nowMs >= lastReqMs && (nowMs - lastReqMs) < 250);
                     const bool releaseAltMode = Hooker::s_releaseAltSwitch.load(std::memory_order_acquire);
                     if (!releaseAltMode) {
                         // 默认驻留模式（SwitchPinned）：Alt+Tab 为“呼出 / 再次按下关闭”切换开关
