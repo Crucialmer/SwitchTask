@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(SwitchTask VERSION 4.2.0) # SwitchTask v4.2 版本
+project(SwitchTask VERSION 4.2.1) # SwitchTask v4.2.1 版本
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)

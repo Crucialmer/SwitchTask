@@ -42,6 +42,10 @@ void drawHighlightedText(QPainter* painter,
         return;
     }
 
+    QFont normalFont = baseFont;
+    normalFont.setWeight(QFont::Normal);
+    const QFontMetrics normalFm(normalFont);
+
     QFont boldFont = baseFont;
     boldFont.setWeight(QFont::Bold);
     const QFontMetrics boldFm(boldFont);
@@ -55,11 +59,11 @@ void drawHighlightedText(QPainter* painter,
         if (sp.start > pos) {
             const QString seg = elided.mid(pos, sp.start - pos);
             QColor muted = baseColor;
-            muted.setAlpha(qRound(muted.alpha() * 0.80));
-            painter->setFont(baseFont);
+            muted.setAlpha(qRound(muted.alpha() * 0.72));
+            painter->setFont(normalFont);
             painter->setPen(muted);
             painter->drawText(QRect(x, rect.top(), rect.right() - x + 4, rect.height()), kTextFlags, seg);
-            x += baseFm.horizontalAdvance(seg);
+            x += normalFm.horizontalAdvance(seg);
         }
         const QString matchSeg = elided.mid(sp.start, sp.length);
         painter->setFont(boldFont);
@@ -73,8 +77,8 @@ void drawHighlightedText(QPainter* painter,
     if (pos < total && x <= rect.right()) {
         const QString tail = elided.mid(pos);
         QColor muted = baseColor;
-        muted.setAlpha(qRound(muted.alpha() * 0.80));
-        painter->setFont(baseFont);
+        muted.setAlpha(qRound(muted.alpha() * 0.72));
+        painter->setFont(normalFont);
         painter->setPen(muted);
         painter->drawText(QRect(x, rect.top(), rect.right() - x + 4, rect.height()), kTextFlags, tail);
     }
@@ -197,14 +201,14 @@ void IconOnlyDelegate::paint(QPainter* painter, const QStyleOptionViewItem& opti
             const QString titleText = info.title.isEmpty() ? info.appName : info.title;
             const QColor titleColor = isSelected
                 ? (m_isDark ? QColor(255, 255, 255, 255) : QColor(15, 23, 42, 255))
-                : (m_isDark ? QColor(235, 240, 248, 210) : QColor(28, 32, 40, 215));
+                : (m_isDark ? QColor(230, 236, 246, 204) : QColor(32, 36, 44, 204));
             const QColor matchColor = isSelected
                 ? (m_isDark ? QColor(0x7C, 0xC8, 0xFF, 255) : QColor(0x00, 0x5E, 0xC4, 255))
                 : (m_isDark ? QColor(0x64, 0xD2, 0xFF, 255) : QColor(0x00, 0x7A, 0xFF, 255));
 
             QFont titleFont = uiFont;
             titleFont.setPixelSize(isCompact ? 12 : 13);
-            titleFont.setWeight(isSelected ? QFont::Bold : QFont::Normal);
+            titleFont.setWeight(QFont::Bold);
             const QRect titleRect(textLeft, static_cast<int>(cardRect.top()), textW, static_cast<int>(cardRect.height()));
             drawHighlightedText(painter, titleRect, titleText, titleFont, titleColor, matchColor, m_searchQuery);
         }
@@ -230,7 +234,7 @@ void IconOnlyDelegate::paint(QPainter* painter, const QStyleOptionViewItem& opti
             painter->drawPath(cardPath);
         }
 
-        // 卡片顶栏：[16px 图标] + 标题（字重高亮）+ [状态点] + [1-9 键帽]
+        // 卡片顶栏：[16px 图标] + 粗体标题 + [状态点] + [1-9 键帽]
         const qreal hdrTop = cardRect.top();
         const qreal hdrMidY = hdrTop + m_cardHeaderH * 0.5;
         const int iconDim = 16;
@@ -264,13 +268,13 @@ void IconOnlyDelegate::paint(QPainter* painter, const QStyleOptionViewItem& opti
             const QString titleText = info.title.isEmpty() ? info.appName : info.title;
             const QColor titleColor = isSelected
                 ? (m_isDark ? QColor(255, 255, 255, 255) : QColor(15, 23, 42, 255))
-                : (m_isDark ? QColor(235, 240, 248, 212) : QColor(28, 32, 40, 215));
+                : (m_isDark ? QColor(230, 236, 246, 204) : QColor(32, 36, 44, 204));
             const QColor matchColor = isSelected
                 ? (m_isDark ? QColor(0x7C, 0xC8, 0xFF, 255) : QColor(0x00, 0x5E, 0xC4, 255))
                 : (m_isDark ? QColor(0x64, 0xD2, 0xFF, 255) : QColor(0x00, 0x7A, 0xFF, 255));
             QFont titleFont = uiFont;
             titleFont.setPixelSize(m_cardHeaderH <= 24 ? 11 : 12);
-            titleFont.setWeight(isSelected ? QFont::Bold : QFont::Normal);
+            titleFont.setWeight(QFont::Bold);
             const QRect titleRect(textLeft, static_cast<int>(hdrTop), textW, m_cardHeaderH);
             drawHighlightedText(painter, titleRect, titleText, titleFont, titleColor, matchColor, m_searchQuery);
         }
