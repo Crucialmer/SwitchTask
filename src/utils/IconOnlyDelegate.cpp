@@ -256,7 +256,8 @@ void IconOnlyDelegate::paint(QPainter* painter, const QStyleOptionViewItem& opti
         // 判定是否启用左下角浮空毛玻璃大图标角标（条件与 syncCardThumbnails 严格一致）
         const int badgePlinth = isLargeCard ? 40 : 32;
         const int badgeInset = isLargeCard ? 8 : 6;
-        const bool hasFloatingBadge = m_thumbEnabled && !isMinimized && m_cardHeaderH >= 30 &&
+        const bool noThumb = !m_thumbEnabled || m_noThumbHwnds.contains(info.hwnd);
+        const bool hasFloatingBadge = !noThumb && m_cardHeaderH >= 30 &&
             (wellRect.width() - 4.0 >= badgePlinth + badgeInset * 2 + 12) &&
             (wellRect.height() - 4.0 >= badgePlinth + badgeInset * 2 + 12);
 
@@ -341,8 +342,8 @@ void IconOnlyDelegate::paint(QPainter* painter, const QStyleOptionViewItem& opti
             painter->setPen(QPen(m_isDark ? QColor(255, 255, 255, 22) : QColor(0, 0, 0, 16), 1.0));
             painter->drawPath(wellPath);
 
-            // 居中兜底应用图标（DWM 实时画面未覆盖/最小化/关闭缩略图时优雅呈现）
-            if (!icon.isNull() && (!m_thumbEnabled || isMinimized)) {
+            // 居中兜底应用图标（仅在关闭缩略图或 DWM 无缓存画面时呈现；Win+D 最小化窗口有缓存画面则照常展示）
+            if (!icon.isNull() && noThumb) {
                 const int bigDim = qBound(24, static_cast<int>(qMin(wellRect.width(), wellRect.height()) * 0.40), 48);
                 QRect bigRect(0, 0, bigDim, bigDim);
                 bigRect.moveCenter(wellRect.center().toPoint());

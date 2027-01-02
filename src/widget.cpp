@@ -2631,6 +2631,7 @@ void Widget::syncCardThumbnails() {
     const qreal dpr = devicePixelRatioF();
     QList<CardBadgeItem> badges;
     badges.reserve(lw->count());
+    QSet<HWND> noThumbHwnds;
     auto* curItem = lw->currentItem();
 
     for (int i = 0; i < lw->count(); ++i) {
@@ -2644,6 +2645,7 @@ void Widget::syncCardThumbnails() {
             if (SUCCEEDED(DwmRegisterThumbnail(hWnd(), info.hwnd, &hThumb)) && hThumb) {
                 cardThumbnails.insert(info.hwnd, hThumb);
             } else {
+                noThumbHwnds.insert(info.hwnd);
                 continue;
             }
         }
@@ -2654,13 +2656,24 @@ void Widget::syncCardThumbnails() {
         const QRect thumbWell = cardRect.adjusted(10, 5 + thumbCardHeaderH + 2, -10, -10).adjusted(2, 2, -2, -2);
         if (thumbWell.width() <= 8 || thumbWell.height() <= 8) continue;
 
-        // 最小化窗口无实时内容，隐藏 DWM 流让 Delegate 居中显示高清兜底图标
+        // 先探测 DWM 显存缓存尺寸：Win+D 或常规最小化后 DWM 仍完整保留最后一帧画面，照常展示
+        SIZE srcSize = {0, 0};
+        const bool queried = SUCCEEDED(DwmQueryThumbnailSourceSize(hThumb, &srcSize));
         if (info.isMinimized) {
-            DWM_THUMBNAIL_PROPERTIES props = {};
-            props.dwFlags = DWM_TNP_VISIBLE;
-            props.fVisible = FALSE;
-            DwmUpdateThumbnailProperties(hThumb, &props);
-            continue;
+            if (!(queried && srcSize.cx > 48 && srcSize.cy > 48)) {
+                noThumbHwnds.insert(info.hwnd);
+                DWM_THUMBNAIL_PROPERTIES props = {};
+                props.dwFlags = DWM_TNP_VISIBLE;
+                props.fVisible = FALSE;
+                DwmUpdateThumbnailProperties(hThumb, &props);
+                continue;
+            }
+        } else if (!queried || srcSize.cx <= 0 || srcSize.cy <= 0) {
+            RECT rc{};
+            if (GetWindowRect(info.hwnd, &rc)) {
+                srcSize.cx = rc.right - rc.left;
+                srcSize.cy = rc.bottom - rc.top;
+            }
         }
 
         // 收集左下角浮空毛玻璃应用角标（大卡 40px 底座 / 中卡 32px 底座；超密集小卡自动隐藏）
@@ -2685,14 +2698,6 @@ void Widget::syncCardThumbnails() {
             }
         }
 
-        SIZE srcSize = {0, 0};
-        if (FAILED(DwmQueryThumbnailSourceSize(hThumb, &srcSize)) || srcSize.cx <= 0 || srcSize.cy <= 0) {
-            RECT rc{};
-            if (GetWindowRect(info.hwnd, &rc)) {
-                srcSize.cx = rc.right - rc.left;
-                srcSize.cy = rc.bottom - rc.top;
-            }
-        }
         const RECT rcSource = Util::computeThumbnailSourceRect(info.hwnd, srcSize);
         const LONG srcW = rcSource.right - rcSource.left;
         const LONG srcH = rcSource.bottom - rcSource.top;
@@ -2721,13 +2726,18 @@ void Widget::syncCardThumbnails() {
         DWM_THUMBNAIL_PROPERTIES props = {};
         props.dwFlags = DWM_TNP_RECTDESTINATION | DWM_TNP_VISIBLE | DWM_TNP_OPACITY;
         props.rcDestination = rcDest;
-        props.opacity = info.isOnOtherDesktop ? 215 : 255;
+        props.opacity = info.isOnOtherDesktop ? 215 : (info.isMinimized ? 235 : 255);
         props.fVisible = TRUE;
         if (srcW > 0 && srcH > 0) {
             props.dwFlags |= DWM_TNP_RECTSOURCE;
             props.rcSource = rcSource;
         }
         DwmUpdateThumbnailProperties(hThumb, &props);
+    }
+
+    if (iconDelegate && iconDelegate->noThumbHwnds() != noThumbHwnds) {
+        iconDelegate->setNoThumbHwnds(noThumbHwnds);
+        lw->viewport()->update();
     }
 
     if (cardBadgeOverlay) {
@@ -2741,6 +2751,8 @@ void Widget::unregisterAllCardThumbnails() {
             DwmUnregisterThumbnail(it.value());
     }
     cardThumbnails.clear();
+    if (iconDelegate && !iconDelegate->noThumbHwnds().isEmpty())
+        iconDelegate->setNoThumbHwnds({});
     if (cardBadgeOverlay)
         cardBadgeOverlay->hide();
 }

@@ -5,6 +5,8 @@
 #include <QPainter>
 #include <QIcon>
 #include <QColor>
+#include <QSet>
+#include <Windows.h>
 #include "utils/ConfigManager.h"
 
 /// 三模式自绘 Delegate：经典图标网格 / 对称胶囊卡片 / 同心实时缩略图卡片（选中聚光透镜由 Widget 底层统一承载）
@@ -20,6 +22,7 @@ class IconOnlyDelegate : public QStyledItemDelegate {
     int m_gridCell = 80;
     bool m_thumbEnabled = true;
     QString m_searchQuery;
+    QSet<HWND> m_noThumbHwnds;
 
 public:
     explicit IconOnlyDelegate(QObject* parent,
@@ -63,6 +66,14 @@ public:
 
     void setSearchQuery(const QString& query) {
         m_searchQuery = query;
+    }
+
+    void setNoThumbHwnds(const QSet<HWND>& hwnds) {
+        m_noThumbHwnds = hwnds;
+    }
+
+    const QSet<HWND>& noThumbHwnds() const {
+        return m_noThumbHwnds;
     }
 
     QSize sizeHint(const QStyleOptionViewItem& option, const QModelIndex& index) const override;
