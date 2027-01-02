@@ -3,6 +3,7 @@
 #include <QTime>
 
 static HWINEVENTHOOK s_fgHook = nullptr;
+static HWINEVENTHOOK s_showHook = nullptr;
 static HWINEVENTHOOK s_destroyHook = nullptr;
 static WinEventCallback s_callback = nullptr;
 
@@ -17,7 +18,7 @@ void CALLBACK WinEventProc(HWINEVENTHOOK /*hWinEventHook*/, DWORD event, HWND hw
 }
 
 bool setWinEventHook(WinEventCallback _callback) {
-    if (s_fgHook || s_destroyHook) {
+    if (s_fgHook || s_showHook || s_destroyHook) {
         qWarning() << "WinEventHook already set. Unhook first.";
         return false;
     }
@@ -28,6 +29,17 @@ bool setWinEventHook(WinEventCallback _callback) {
     s_fgHook = SetWinEventHook(
         EVENT_SYSTEM_FOREGROUND,
         EVENT_SYSTEM_FOREGROUND,
+        nullptr,
+        WinEventProc,
+        0,
+        0,
+        WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS // 跳过自身进程的事件
+    );
+
+    // 监听顶级窗口显示事件（实时记录打开先后顺序，使同软件多窗口顺序与任务栏缩略图保持一致）
+    s_showHook = SetWinEventHook(
+        EVENT_OBJECT_SHOW,
+        EVENT_OBJECT_SHOW,
         nullptr,
         WinEventProc,
         0,
@@ -46,18 +58,22 @@ bool setWinEventHook(WinEventCallback _callback) {
         WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS // 跳过自身进程的事件
     );
 
-    qDebug() << "Set WinEventHook (Foreground + Destroy).";
+    qDebug() << "Set WinEventHook (Foreground + Show + Destroy).";
 
     return s_fgHook != nullptr;
 }
 
 void unhookWinEvent() {
-    if (!s_fgHook && !s_destroyHook) return;
+    if (!s_fgHook && !s_showHook && !s_destroyHook) return;
 
     s_callback = nullptr;
     if (s_fgHook) {
         UnhookWinEvent(s_fgHook);
         s_fgHook = nullptr;
+    }
+    if (s_showHook) {
+        UnhookWinEvent(s_showHook);
+        s_showHook = nullptr;
     }
     if (s_destroyHook) {
         UnhookWinEvent(s_destroyHook);

@@ -1162,6 +1162,9 @@ void Widget::notifyForegroundChanged(HWND hwnd, ForegroundChangeSource source) {
     if (!Util::isWindowAcceptable(hwnd, source == WinEvent, &path)) return;
     // 注：winActiveOrder 的失效清理在 prepareWindowList（每次弹窗时执行，防止无限增长与句柄复用错乱）
     winActiveOrder[path].insert(hwnd, QDateTime::currentDateTime());
+    if (!winFirstSeenOrder.contains(hwnd)) {
+        winFirstSeenOrder.insert(hwnd, nextSeenSeq++);
+    }
 
     auto sourceStr = QMetaEnum::fromType<ForegroundChangeSource>().valueToKey(source);
     // 注意：不为日志同步求值 getFileDescription——那是 Shell 属性慢查询，而本函数是每次前台变化都会路过
@@ -1174,10 +1177,30 @@ void Widget::notifyForegroundChanged(HWND hwnd, const QString& knownPath, Foregr
     if (hwnd == this->hWnd()) return;
     if (knownPath.isEmpty()) return; // 与滤镜“空路径窗口不入列表”的语义一致
     winActiveOrder[knownPath].insert(hwnd, QDateTime::currentDateTime());
+    if (!winFirstSeenOrder.contains(hwnd)) {
+        winFirstSeenOrder.insert(hwnd, nextSeenSeq++);
+    }
 
     auto sourceStr = QMetaEnum::fromType<ForegroundChangeSource>().valueToKey(source);
     qDebug() << qUtf8Printable(QString("*ForeWin changed (%1):").arg(sourceStr))
             << Util::getWindowTitle(hwnd) << Util::getClassName(hwnd) << knownPath;
+}
+
+/// 窗口显示事件通知：实时登记首次出现的顶级窗口顺序，使同软件多窗口顺序与任务栏缩略图保持一致
+void Widget::notifyWindowShown(HWND hwnd) {
+    if (!hwnd || hwnd == this->hWnd() || winFirstSeenOrder.contains(hwnd))
+        return;
+    if (!IsWindow(hwnd) || GetWindowTextLengthW(hwnd) <= 0)
+        return;
+    const LONG exStyle = GetWindowLongW(hwnd, GWL_EXSTYLE);
+    if (exStyle & WS_EX_TOOLWINDOW)
+        return;
+    if (GetWindow(hwnd, GW_OWNER) && !(exStyle & WS_EX_APPWINDOW))
+        return;
+    if (!Util::isWindowAcceptable(hwnd, false))
+        return;
+    winFirstSeenOrder.insert(hwnd, nextSeenSeq++);
+    Util::requestTaskbarOrderRefreshAsync();
 }
 
 /// 窗口销毁事件通知：立即清理失效活跃序与同组顺序，若处于弹窗显示状态则实时移除条目
@@ -1319,6 +1342,36 @@ QList<WindowInfo> Widget::prepareWindowList() {
         winList.append(std::move(info));
     }
 
+    // 冷启动/漏网窗口按真实创建时间（UI 线程/进程创建时刻升序 → 同线程按逆序 Z-order 深层优先）补录首次出现序
+    // 无论当前布局如何均提前登记，确保切到缩略图卡片时顺序立刻与任务栏缩略图一致
+    {
+        struct UnseenItem {
+            int enumIdx = 0;
+            HWND hwnd = nullptr;
+            quint64 ts = 0;
+        };
+        QList<UnseenItem> unseen;
+        for (int i = 0; i < winList.size(); ++i) {
+            const HWND hwnd = winList.at(i).hwnd;
+            if (!winFirstSeenOrder.contains(hwnd)) {
+                unseen.append(UnseenItem{i, hwnd, Util::getWindowCreationTimestamp(hwnd)});
+            }
+        }
+        if (!unseen.isEmpty()) {
+            std::sort(unseen.begin(), unseen.end(), [](const UnseenItem& a, const UnseenItem& b) {
+                if (a.ts > 0 && b.ts > 0) {
+                    const quint64 diff = (a.ts < b.ts) ? (b.ts - a.ts) : (a.ts - b.ts);
+                    if (diff > 10000ULL) // 超过 1ms 才认为存在可靠先后差，避免同线程噪声
+                        return a.ts < b.ts;
+                }
+                return a.enumIdx > b.enumIdx; // 同线程/未知时间戳：逆序 Z-order（最先打开沉在底层优先）
+            });
+            for (const auto& u : unseen) {
+                winFirstSeenOrder.insert(u.hwnd, nextSeenSeq++);
+            }
+        }
+    }
+
     if (useTaskbar) {
         for (auto it = appFirstSeenOrder.begin(); it != appFirstSeenOrder.end();) {
             if (!activeGroupKeys.contains(it.key()))
@@ -1332,8 +1385,6 @@ QList<WindowInfo> Widget::prepareWindowList() {
         for (int i = 0; i < winList.size(); ++i) {
             const auto& info = winList.at(i);
             const QString gKey = !info.aumid.isEmpty() ? info.aumid.toLower() : info.exePath.toLower();
-            if (!winFirstSeenOrder.contains(info.hwnd))
-                winFirstSeenOrder.insert(info.hwnd, nextSeenSeq++);
             if (!appFirstSeenOrder.contains(gKey))
                 appFirstSeenOrder.insert(gKey, nextSeenSeq++);
 

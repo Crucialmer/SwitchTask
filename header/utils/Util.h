@@ -84,6 +84,8 @@ namespace Util {
     RECT computeThumbnailSourceRect(HWND targetHwnd, const SIZE& srcSize);
     /// 获取窗口的 AppUserModelID（优先读窗口属性存储，回退进程 AUMID；失败返回空）
     QString getWindowAumid(HWND hwnd);
+    /// 获取窗口所属 UI 线程（优先）或进程的真实创建时间戳（FILETIME 100ns，失败返回 0）
+    quint64 getWindowCreationTimestamp(HWND hwnd);
     /// 启动后台任务栏按钮顺序刷新（UI Automation 异步扫描 Shell_TrayWnd，零阻塞呼出切换器）
     void startTaskbarOrderRefresh();
     /// 节流请求一次异步任务栏顺序刷新（最小间隔 1500ms）

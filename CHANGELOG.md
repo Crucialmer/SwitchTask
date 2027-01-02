@@ -4,6 +4,22 @@
 
 ---
 
+## [v4.3.1] - 2027-01-01
+
+修复缩略图卡片中**同一软件多个打开文件的顺序与任务栏缩略图顺序不一致**的问题。
+
+### 🐛 修复内容
+
+- **实时监听窗口打开事件（`EVENT_OBJECT_SHOW`）**：在 [winEventHook.cpp](src/utils/winEventHook.cpp) 增挂 `EVENT_OBJECT_SHOW`（并配合 `EVENT_SYSTEM_FOREGROUND` 补漏），软件运行期间新开的每个文件窗口毫秒级按真实打开顺序登记，与任务栏缩略图顺序实时一致；
+- **冷启动精准还原创建先后**：修复首次入库直接沿用 `EnumWindows` 逆向 Z-order 导致的反序问题；新增 `Util::getWindowCreationTimestamp()` 优先按 **UI 线程创建时间（`GetThreadTimes`）/ 进程创建时间（`GetProcessTimes`）** 升序补录，同线程或未知时间戳时按 `EnumWindows` 逆序（深层优先）近似还原；
+- **任务栏“从不合并”模式精准匹配**：`CoreLogic::matchTaskbarRank()` 在同 `Appid` 存在多个独立任务栏按钮时按标题细分精确 `rank`，`sortIndicesTaskbarOrder()` 组内优先按 `taskbarRank` 升序排列。
+
+### 🧪 回归测试
+
+- `tests/test_core_logic.cpp` 新增“从不合并”同软件多按钮按标题细分匹配与组内 `taskbarRank` 排序断言。
+
+---
+
 ## [v4.3] - 2027-01-01
 
 新增 **任务栏顺序空间记忆** 与 **浮空毛玻璃应用角标 + 品牌主色识别（A+B 组合）**，让缩略图卡片位置始终熟悉可预期、不同软件一眼秒认。

@@ -1245,6 +1245,43 @@ bool isTaskbarWindow(HWND hwnd) {
         return pkgAumid;
     }
 
+    quint64 getWindowCreationTimestamp(HWND hwnd) {
+        if (!hwnd || !IsWindow(hwnd))
+            return 0;
+
+        auto fileTimeToU64 = [](const FILETIME& ft) -> quint64 {
+            return (static_cast<quint64>(ft.dwHighDateTime) << 32) | static_cast<quint64>(ft.dwLowDateTime);
+        };
+
+        DWORD pid = 0;
+        const DWORD tid = GetWindowThreadProcessId(hwnd, &pid);
+
+        quint64 threadTs = 0;
+        if (tid != 0) {
+            if (HANDLE hThread = OpenThread(THREAD_QUERY_LIMITED_INFORMATION, FALSE, tid)) {
+                FILETIME create{}, exit{}, kernel{}, user{};
+                if (GetThreadTimes(hThread, &create, &exit, &kernel, &user)) {
+                    threadTs = fileTimeToU64(create);
+                }
+                CloseHandle(hThread);
+            }
+        }
+        if (threadTs > 0)
+            return threadTs;
+
+        quint64 procTs = 0;
+        if (pid != 0) {
+            if (HANDLE hProc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid)) {
+                FILETIME create{}, exit{}, kernel{}, user{};
+                if (GetProcessTimes(hProc, &create, &exit, &kernel, &user)) {
+                    procTs = fileTimeToU64(create);
+                }
+                CloseHandle(hProc);
+            }
+        }
+        return procTs;
+    }
+
     namespace {
         struct TaskbarOrderCacheState {
             QMutex mutex;

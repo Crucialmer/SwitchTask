@@ -449,12 +449,42 @@ namespace CoreLogic {
         const QString appL = appName.trimmed().toLower();
         const QString titleL = title.trimmed().toLower();
 
-        // 1. 精确 AUMID 匹配
+        auto pickBestByTitle = [&](const QList<const TaskbarOrderEntry*>& matches) -> int {
+            if (matches.size() == 1 || titleL.isEmpty())
+                return matches.first()->rank;
+
+            const TaskbarOrderEntry* best = matches.first();
+            int bestScore = -1;
+            for (const TaskbarOrderEntry* e : matches) {
+                if (e->label.isEmpty())
+                    continue;
+                const QString cleanLabel = stripTaskbarWindowCountSuffix(e->label);
+                if (cleanLabel.size() < 2)
+                    continue;
+                int score = -1;
+                if (cleanLabel == titleL) {
+                    score = 100000 + static_cast<int>(cleanLabel.size());
+                } else if (titleL.contains(cleanLabel) || cleanLabel.contains(titleL)) {
+                    score = static_cast<int>(qMin(cleanLabel.size(), titleL.size()));
+                }
+                if (score > bestScore) {
+                    bestScore = score;
+                    best = e;
+                }
+            }
+            return best->rank;
+        };
+
+        QList<const TaskbarOrderEntry*> matches;
+
+        // 1. 精确 AUMID 匹配（若任务栏未合并存在多个同 Appid 按钮，按标题细分精确 rank）
         if (!aumidL.isEmpty()) {
             for (const auto& e : entries) {
                 if (!e.appId.isEmpty() && e.appId == aumidL)
-                    return e.rank;
+                    matches.append(&e);
             }
+            if (!matches.isEmpty())
+                return pickBestByTitle(matches);
         }
 
         // 2. 完整可执行路径匹配（兼容 Windows KnownFolder {GUID}\... 格式）
@@ -462,17 +492,19 @@ namespace CoreLogic {
             for (const auto& e : entries) {
                 if (e.appId.isEmpty())
                     continue;
-                if (e.appId == exeL)
-                    return e.rank;
-                if (e.appId.startsWith(QLatin1Char('{'))) {
+                if (e.appId == exeL) {
+                    matches.append(&e);
+                } else if (e.appId.startsWith(QLatin1Char('{'))) {
                     const qsizetype braceEnd = e.appId.indexOf(QStringLiteral("}\\"));
                     if (braceEnd > 0) {
                         const QString suffix = e.appId.mid(braceEnd + 1); // 以 '\' 开头
                         if (!suffix.isEmpty() && exeL.endsWith(suffix))
-                            return e.rank;
+                            matches.append(&e);
                     }
                 }
             }
+            if (!matches.isEmpty())
+                return pickBestByTitle(matches);
         }
 
         // 3. 可执行文件基础名匹配
@@ -486,9 +518,11 @@ namespace CoreLogic {
                     e.appId.startsWith(appDot) ||
                     e.appId.contains(dotApp) ||
                     e.appId.endsWith(tailExe)) {
-                    return e.rank;
+                    matches.append(&e);
                 }
             }
+            if (!matches.isEmpty())
+                return pickBestByTitle(matches);
         }
 
         // 4. 任务栏按钮标题兜底匹配（长度 >= 2，防单字误命中）
@@ -546,6 +580,7 @@ namespace CoreLogic {
             const quint64 seenB = groupMinAppSeen.value(b.groupKey, 0);
             if (seenA != seenB) return seenA < seenB;
             if (a.groupKey != b.groupKey) return a.groupKey < b.groupKey;
+            if (a.taskbarRank != b.taskbarRank) return a.taskbarRank < b.taskbarRank;
             if (a.winFirstSeen != b.winFirstSeen) return a.winFirstSeen < b.winFirstSeen;
             return a.originalIndex < b.originalIndex;
         });

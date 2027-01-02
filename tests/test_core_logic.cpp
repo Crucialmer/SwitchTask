@@ -302,6 +302,25 @@ void testTaskbarOrderSort() {
     CHECK(CoreLogic::pickInitialFocusRow(hwnds, 202, 202, 301) == 4);
     CHECK(CoreLogic::pickInitialFocusRow(hwnds, 101, 999, 888) == 1);
     CHECK(CoreLogic::pickInitialFocusRow({101}, 101, 101, 0) == 0);
+
+    // 5. 任务栏“从不合并”模式下：同软件多按钮按标题细分精确 rank，组内按任务栏横坐标排序
+    const QList<CoreLogic::TaskbarOrderEntry> uncombined = {
+        {QStringLiteral("microsoft.visualstudiocode"), QString(), QStringLiteral("alpha.cpp - visual studio code"), 2},
+        {QStringLiteral("microsoft.visualstudiocode"), QString(), QStringLiteral("beta.cpp - visual studio code"), 3},
+        {QStringLiteral("microsoft.visualstudiocode"), QString(), QStringLiteral("gamma.cpp - visual studio code"), 4},
+    };
+    const int rA = CoreLogic::matchTaskbarRank(uncombined, "Microsoft.VisualStudioCode", "C:\\VSCode\\Code.exe", "Code", "alpha.cpp - Visual Studio Code");
+    const int rB = CoreLogic::matchTaskbarRank(uncombined, "Microsoft.VisualStudioCode", "C:\\VSCode\\Code.exe", "Code", "beta.cpp - Visual Studio Code");
+    const int rC = CoreLogic::matchTaskbarRank(uncombined, "Microsoft.VisualStudioCode", "C:\\VSCode\\Code.exe", "Code", "gamma.cpp - Visual Studio Code");
+    CHECK(rA == 2 && rB == 3 && rC == 4);
+
+    const QList<CoreLogic::WindowSortKey> uncombinedKeys = {
+        {0, "microsoft.visualstudiocode", rC, 1, 10}, // 即使 winFirstSeen 倒序，仍应严格按任务栏 rank 2->3->4 排列
+        {1, "microsoft.visualstudiocode", rA, 1, 30},
+        {2, "microsoft.visualstudiocode", rB, 1, 20},
+    };
+    const QList<int> expectedUncombined = {1, 2, 0};
+    CHECK(CoreLogic::sortIndicesTaskbarOrder(uncombinedKeys) == expectedUncombined);
 }
 
 } // namespace
