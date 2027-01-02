@@ -15,6 +15,9 @@
 #include <cmath>
 #include <string>
 #include <propkey.h>
+#include <propsys.h>
+#include <UIAutomation.h>
+#include <algorithm>
 #include <atlbase.h>
 #include <minappmodel.h>
 #include <tlhelp32.h>
@@ -1198,5 +1201,298 @@ bool isTaskbarWindow(HWND hwnd) {
         if (trimmed.right - trimmed.left <= 32 || trimmed.bottom - trimmed.top <= 32)
             return fallback;
         return trimmed;
+    }
+
+    QString getWindowAumid(HWND hwnd) {
+        if (!hwnd || !IsWindow(hwnd))
+            return {};
+
+        IPropertyStore* pStore = nullptr;
+        if (SUCCEEDED(SHGetPropertyStoreForWindow(hwnd, IID_PPV_ARGS(&pStore))) && pStore) {
+            PROPVARIANT pv;
+            PropVariantInit(&pv);
+            QString result;
+            if (SUCCEEDED(pStore->GetValue(PKEY_AppUserModel_ID, &pv))) {
+                if (pv.vt == VT_LPWSTR && pv.pwszVal && pv.pwszVal[0] != L'\0') {
+                    result = QString::fromWCharArray(pv.pwszVal);
+                }
+                PropVariantClear(&pv);
+            }
+            pStore->Release();
+            if (!result.isEmpty())
+                return result;
+        }
+
+        DWORD pid = 0;
+        GetWindowThreadProcessId(hwnd, &pid);
+        if (pid == 0)
+            return {};
+
+        HANDLE hProc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+        if (!hProc)
+            return {};
+
+        QString pkgAumid;
+        UINT32 len = 0;
+        LONG rc = GetApplicationUserModelId(hProc, &len, nullptr);
+        if (rc == ERROR_INSUFFICIENT_BUFFER && len > 0 && len < 512) {
+            std::wstring buf(len, L'\0');
+            if (GetApplicationUserModelId(hProc, &len, buf.data()) == ERROR_SUCCESS) {
+                pkgAumid = QString::fromWCharArray(buf.c_str());
+            }
+        }
+        CloseHandle(hProc);
+        return pkgAumid;
+    }
+
+    namespace {
+        struct TaskbarOrderCacheState {
+            QMutex mutex;
+            QList<CoreLogic::TaskbarOrderEntry> entries;
+        };
+
+        TaskbarOrderCacheState& taskbarOrderState() {
+            static TaskbarOrderCacheState s;
+            return s;
+        }
+
+        std::atomic<bool> g_taskbarOrderBusy{false};
+        std::atomic<bool> g_taskbarOrderShuttingDown{false};
+        QThread* g_taskbarOrderThread = nullptr; // 仅 GUI 线程读写
+        QElapsedTimer g_taskbarOrderThrottle;    // 仅 GUI 线程读写
+
+        void refreshTaskbarOrderWorker() {
+            if (g_taskbarOrderShuttingDown.load())
+                return;
+
+            const HRESULT hrCo = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+            IUIAutomation* pUia = nullptr;
+            HRESULT hr = CoCreateInstance(CLSID_CUIAutomation, nullptr, CLSCTX_INPROC_SERVER,
+                                          IID_IUIAutomation, reinterpret_cast<void**>(&pUia));
+            if (FAILED(hr) || !pUia) {
+                if (SUCCEEDED(hrCo)) CoUninitialize();
+                return;
+            }
+
+            HWND hTray = FindWindowW(L"Shell_TrayWnd", nullptr);
+            if (!hTray || g_taskbarOrderShuttingDown.load()) {
+                pUia->Release();
+                if (SUCCEEDED(hrCo)) CoUninitialize();
+                return;
+            }
+
+            RECT trayRc{};
+            GetWindowRect(hTray, &trayRc);
+            const bool vertical = (trayRc.bottom - trayRc.top) > (trayRc.right - trayRc.left);
+
+            IUIAutomationElement* pRoot = nullptr;
+            if (SUCCEEDED(pUia->ElementFromHandle(hTray, &pRoot)) && pRoot) {
+                VARIANT varType;
+                VariantInit(&varType);
+                varType.vt = VT_I4;
+                varType.lVal = UIA_ButtonControlTypeId;
+
+                IUIAutomationCondition* pCond = nullptr;
+                if (SUCCEEDED(pUia->CreatePropertyCondition(UIA_ControlTypePropertyId, varType, &pCond)) && pCond) {
+                    IUIAutomationElementArray* pArr = nullptr;
+                    if (SUCCEEDED(pRoot->FindAll(TreeScope_Descendants, pCond, &pArr)) && pArr) {
+                        struct RawBtn {
+                            int pos = 0;
+                            QString appId;
+                            QString exeName;
+                            QString label;
+                        };
+                        QList<RawBtn> rawButtons;
+                        int length = 0;
+                        pArr->get_Length(&length);
+                        rawButtons.reserve(qMin(length, 64));
+
+                        for (int i = 0; i < length; ++i) {
+                            if (g_taskbarOrderShuttingDown.load())
+                                break;
+                            IUIAutomationElement* pEl = nullptr;
+                            if (FAILED(pArr->GetElement(i, &pEl)) || !pEl)
+                                continue;
+
+                            BSTR bAutoId = nullptr;
+                            QString autoId;
+                            if (SUCCEEDED(pEl->get_CurrentAutomationId(&bAutoId)) && bAutoId) {
+                                autoId = QString::fromWCharArray(bAutoId, static_cast<int>(SysStringLen(bAutoId)));
+                                SysFreeString(bAutoId);
+                            }
+
+                            if (autoId.startsWith(QStringLiteral("Appid:"), Qt::CaseInsensitive)) {
+                                RECT rc{};
+                                if (SUCCEEDED(pEl->get_CurrentBoundingRectangle(&rc)) &&
+                                    (rc.right - rc.left) > 4 && (rc.bottom - rc.top) > 4) {
+                                    QString label;
+                                    BSTR bName = nullptr;
+                                    if (SUCCEEDED(pEl->get_CurrentName(&bName)) && bName) {
+                                        label = QString::fromWCharArray(bName, static_cast<int>(SysStringLen(bName)));
+                                        SysFreeString(bName);
+                                    }
+                                    const QString normId = CoreLogic::normalizeTaskbarAppId(autoId);
+                                    rawButtons.append(RawBtn{
+                                        vertical ? static_cast<int>(rc.top) : static_cast<int>(rc.left),
+                                        normId,
+                                        CoreLogic::extractExeNameFromAppId(normId),
+                                        label.trimmed().toLower()
+                                    });
+                                }
+                            }
+                            pEl->Release();
+                        }
+
+                        if (!rawButtons.isEmpty() && !g_taskbarOrderShuttingDown.load()) {
+                            std::sort(rawButtons.begin(), rawButtons.end(), [](const RawBtn& a, const RawBtn& b) {
+                                return a.pos < b.pos;
+                            });
+                            QList<CoreLogic::TaskbarOrderEntry> next;
+                            next.reserve(rawButtons.size());
+                            for (int i = 0; i < rawButtons.size(); ++i) {
+                                const auto& rb = rawButtons.at(i);
+                                next.append(CoreLogic::TaskbarOrderEntry{rb.appId, rb.exeName, rb.label, i});
+                            }
+                            QMutexLocker locker(&taskbarOrderState().mutex);
+                            taskbarOrderState().entries = std::move(next);
+                        }
+                        pArr->Release();
+                    }
+                    pCond->Release();
+                }
+                pRoot->Release();
+            }
+
+            pUia->Release();
+            if (SUCCEEDED(hrCo)) CoUninitialize();
+        }
+
+        void triggerTaskbarOrderWorker() {
+            if (g_taskbarOrderShuttingDown.load())
+                return;
+            bool expected = false;
+            if (!g_taskbarOrderBusy.compare_exchange_strong(expected, true))
+                return;
+            auto* thread = QThread::create([] {
+                refreshTaskbarOrderWorker();
+            });
+            if (!thread) {
+                g_taskbarOrderBusy.store(false);
+                return;
+            }
+            QObject::connect(thread, &QThread::finished, thread, [thread] {
+                g_taskbarOrderBusy.store(false);
+                if (g_taskbarOrderThread == thread)
+                    g_taskbarOrderThread = nullptr;
+            });
+            QObject::connect(thread, &QThread::finished, thread, &QThread::deleteLater);
+            g_taskbarOrderThread = thread;
+            thread->start();
+        }
+    } // anonymous namespace
+
+    void startTaskbarOrderRefresh() {
+        static bool started = false;
+        if (started)
+            return;
+        started = true;
+        g_taskbarOrderThrottle.start();
+
+        static QTimer timer;
+        QObject::connect(&timer, &QTimer::timeout, [] {
+            triggerTaskbarOrderWorker();
+        });
+        QObject::connect(QCoreApplication::instance(), &QCoreApplication::aboutToQuit, QCoreApplication::instance(), [] {
+            g_taskbarOrderShuttingDown.store(true);
+            if (g_taskbarOrderThread)
+                g_taskbarOrderThread->wait(2000);
+        });
+        timer.start(15 * 1000);
+        QTimer::singleShot(400, [] {
+            triggerTaskbarOrderWorker();
+        });
+    }
+
+    void requestTaskbarOrderRefreshAsync() {
+        if (g_taskbarOrderShuttingDown.load())
+            return;
+        if (!g_taskbarOrderThrottle.isValid() || g_taskbarOrderThrottle.elapsed() >= 1500) {
+            g_taskbarOrderThrottle.restart();
+            triggerTaskbarOrderWorker();
+        }
+    }
+
+    QList<CoreLogic::TaskbarOrderEntry> getCachedTaskbarOrder() {
+        QMutexLocker locker(&taskbarOrderState().mutex);
+        return taskbarOrderState().entries;
+    }
+
+    QColor getAppAccentColor(const QString& key, const QIcon& icon) {
+        static QCache<QString, QColor> s_cache(128);
+        if (!key.isEmpty()) {
+            if (const auto* cached = s_cache.object(key))
+                return *cached;
+        }
+        if (icon.isNull())
+            return {};
+
+        const QImage img = icon.pixmap(24, 24).toImage().convertToFormat(QImage::Format_ARGB32);
+        if (img.isNull())
+            return {};
+
+        constexpr int kBuckets = 12;
+        double weights[kBuckets] = {};
+        double sumR[kBuckets] = {};
+        double sumG[kBuckets] = {};
+        double sumB[kBuckets] = {};
+
+        for (int y = 0; y < img.height(); ++y) {
+            const QRgb* line = reinterpret_cast<const QRgb*>(img.constScanLine(y));
+            for (int x = 0; x < img.width(); ++x) {
+                const QColor c = QColor::fromRgba(line[x]);
+                const int a = c.alpha();
+                if (a < 90)
+                    continue;
+                int h = 0, s = 0, v = 0;
+                c.getHsv(&h, &s, &v);
+                if (h < 0 || s < 48 || v < 42)
+                    continue;
+                if (v > 238 && s < 40)
+                    continue;
+                const double w = (a / 255.0) * (s / 255.0) * (0.4 + 0.6 * v / 255.0);
+                const int b = (h / 30) % kBuckets;
+                weights[b] += w;
+                sumR[b] += c.red() * w;
+                sumG[b] += c.green() * w;
+                sumB[b] += c.blue() * w;
+            }
+        }
+
+        int best = 0;
+        for (int i = 1; i < kBuckets; ++i) {
+            if (weights[i] > weights[best])
+                best = i;
+        }
+
+        QColor accent;
+        if (weights[best] >= 2.5) {
+            const double inv = 1.0 / weights[best];
+            const QColor avg(
+                qBound(0, qRound(sumR[best] * inv), 255),
+                qBound(0, qRound(sumG[best] * inv), 255),
+                qBound(0, qRound(sumB[best] * inv), 255)
+            );
+            int h = 0, s = 0, v = 0;
+            avg.getHsv(&h, &s, &v);
+            if (h >= 0) {
+                s = qBound(135, s, 215);
+                v = qBound(175, v, 238);
+                accent = QColor::fromHsv(h, s, v);
+            }
+        }
+
+        if (!key.isEmpty())
+            s_cache.insert(key, new QColor(accent));
+        return accent;
     }
 } // Util

@@ -45,6 +45,12 @@ enum SwitcherLayout {
     LayoutThumbCards, // 2: 实时缩略图卡片矩阵（每张卡片内嵌独立 DWM GPU 实时画面）
 };
 
+enum WindowOrder {
+    OrderAuto,    // 0: 缩略图卡片按任务栏固定序，其余按最近使用（默认）
+    OrderTaskbar, // 1: 全部布局按任务栏固定序（同软件聚拢）
+    OrderMRU,     // 2: 全部布局按最近使用优先（MRU）
+};
+
 enum VirtualDesktopScope {
     CurrentDesktopOnly, // 0: 仅当前虚拟桌面（默认）
     AllDesktops,        // 1: 显示所有虚拟桌面窗口
@@ -162,6 +168,19 @@ public:
         set("SwitcherLayout", val);
     }
 
+    /// 窗口排序方式：`WindowOrder = auto / taskbar / mru`（默认 `auto`：缩略图卡片按任务栏固定序，其余按最近使用）
+    WindowOrder getWindowOrder() {
+        ensureCache();
+        return m_cachedWindowOrder;
+    }
+
+    void setWindowOrder(WindowOrder order) {
+        QString val = QStringLiteral("auto");
+        if (order == OrderTaskbar) val = QStringLiteral("taskbar");
+        else if (order == OrderMRU) val = QStringLiteral("mru");
+        set("WindowOrder", val);
+    }
+
     /// 虚拟桌面窗口范围：`VirtualDesktopScope = current / all`（默认 current）
     VirtualDesktopScope getVirtualDesktopScope() {
         ensureCache();
@@ -264,6 +283,17 @@ private:
                 qWarning() << "Invalid VirtualDesktopScope (expect current/all), fallback to current:" << desktopRaw;
             m_cachedDesktopScope = CurrentDesktopOnly;
         }
+
+        const auto orderRaw = get("WindowOrder", QStringLiteral("auto")).toString().trimmed().toLower();
+        if (orderRaw == "taskbar" || orderRaw == "fixed" || orderRaw == "1")
+            m_cachedWindowOrder = OrderTaskbar;
+        else if (orderRaw == "mru" || orderRaw == "recent" || orderRaw == "2")
+            m_cachedWindowOrder = OrderMRU;
+        else {
+            if (!(orderRaw == "auto" || orderRaw == "0" || orderRaw.isEmpty()))
+                qWarning() << "Invalid WindowOrder (expect auto/taskbar/mru), fallback to auto:" << orderRaw;
+            m_cachedWindowOrder = OrderAuto;
+        }
     }
 
     bool m_cacheValid = false;
@@ -274,6 +304,7 @@ private:
     GlassStyle m_cachedGlassStyle = GlassClear;
     SwitchBehavior m_cachedSwitchBehavior = SwitchPinned;
     SwitcherLayout m_cachedLayout = LayoutGrid;
+    WindowOrder m_cachedWindowOrder = OrderAuto;
     VirtualDesktopScope m_cachedDesktopScope = CurrentDesktopOnly;
     bool m_cachedIgnoreFullscreen = true;
     QStringList m_cachedExcludedProcesses;

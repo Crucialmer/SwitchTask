@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(SwitchTask VERSION 4.2.2) # SwitchTask v4.2.2 版本
+project(SwitchTask VERSION 4.3.0) # SwitchTask v4.3 版本
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -48,6 +48,8 @@ add_executable(${PROJECT_NAME} src/main.cpp
         ui/widget.ui
         src/ThumbnailPreview.cpp
         header/ThumbnailPreview.h
+        src/CardBadgeOverlay.cpp
+        header/CardBadgeOverlay.h
         src/utils/winEventHook.cpp
         header/utils/winEventHook.h
         src/utils/Util.cpp

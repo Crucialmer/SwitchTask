@@ -5,9 +5,11 @@
 #include <QString>
 #include <QHash>
 #include <QIcon>
+#include <QColor>
 #include <QPainterPath>
 #include <dwmapi.h>
 #include <QElapsedTimer>
+#include "utils/CoreLogic.h"
 
 namespace Util {
     QString getWindowTitle(HWND hwnd);
@@ -80,6 +82,16 @@ namespace Util {
     void nudgeWindowRendering(HWND hwnd);
     /// 计算去除 Win32 隐形缩放阴影边后的纯净 DWM 缩略图源区域（最小化或异常时回退全尺寸）
     RECT computeThumbnailSourceRect(HWND targetHwnd, const SIZE& srcSize);
+    /// 获取窗口的 AppUserModelID（优先读窗口属性存储，回退进程 AUMID；失败返回空）
+    QString getWindowAumid(HWND hwnd);
+    /// 启动后台任务栏按钮顺序刷新（UI Automation 异步扫描 Shell_TrayWnd，零阻塞呼出切换器）
+    void startTaskbarOrderRefresh();
+    /// 节流请求一次异步任务栏顺序刷新（最小间隔 1500ms）
+    void requestTaskbarOrderRefreshAsync();
+    /// 获取最近一次缓存的任务栏按钮顺序快照（线程安全）
+    QList<CoreLogic::TaskbarOrderEntry> getCachedTaskbarOrder();
+    /// 从应用图标提取主品牌色（HSV 12 桶加权 + LRU 缓存；黑白灰等中性图标返回无效 QColor）
+    QColor getAppAccentColor(const QString& key, const QIcon& icon);
 } // Util
 
 #endif //WIN_SWITCHER_UTIL_H

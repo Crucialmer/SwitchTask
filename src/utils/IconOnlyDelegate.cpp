@@ -246,19 +246,68 @@ void IconOnlyDelegate::paint(QPainter* painter, const QStyleOptionViewItem& opti
 
         const qreal hdrTop = cardRect.top();
         const qreal hdrMidY = hdrTop + m_cardHeaderH * 0.5;
-        QRect hdrIconRect(static_cast<int>(cardRect.left()) + leftPad,
-                          static_cast<int>(hdrMidY) - iconDim / 2,
-                          iconDim, iconDim);
+
+        // 卡片内凹缩略图井（与 Widget::syncCardThumbnails 像素严格对齐）
+        const QRectF wellRect(cardRect.left() + 5.0,
+                              cardRect.top() + m_cardHeaderH + 2.0,
+                              cardRect.width() - 10.0,
+                              cardRect.height() - m_cardHeaderH - 7.0);
+
+        // 判定是否启用左下角浮空毛玻璃大图标角标（条件与 syncCardThumbnails 严格一致）
+        const int badgePlinth = isLargeCard ? 40 : 32;
+        const int badgeInset = isLargeCard ? 8 : 6;
+        const bool hasFloatingBadge = m_thumbEnabled && !isMinimized && m_cardHeaderH >= 30 &&
+            (wellRect.width() - 4.0 >= badgePlinth + badgeInset * 2 + 12) &&
+            (wellRect.height() - 4.0 >= badgePlinth + badgeInset * 2 + 12);
+
+        // 方案 B：顶栏品牌主色微光氛围 + 左侧分组锚点竖条（相邻同软件自然成块）
+        const bool hasAccent = info.appAccent.isValid();
+        if (hasAccent) {
+            painter->save();
+            painter->setClipPath(cardPath);
+            const QRectF hdrWashRect(cardRect.left(), cardRect.top(), cardRect.width(), m_cardHeaderH);
+            QLinearGradient wash(cardRect.left(), cardRect.top(),
+                                 cardRect.left() + cardRect.width() * 0.68, cardRect.top());
+            QColor washStart = info.appAccent;
+            washStart.setAlpha(isSelected ? (m_isDark ? 34 : 26) : (m_isDark ? 48 : 34));
+            QColor washEnd = info.appAccent;
+            washEnd.setAlpha(0);
+            wash.setColorAt(0.0, washStart);
+            wash.setColorAt(1.0, washEnd);
+            painter->setPen(Qt::NoPen);
+            painter->setBrush(wash);
+            painter->drawRect(hdrWashRect);
+            painter->restore();
+
+            const qreal pillH = qBound<qreal>(10.0, m_cardHeaderH * 0.48, 18.0);
+            const QRectF pillRect(cardRect.left() + 5.0, hdrMidY - pillH * 0.5, 3.0, pillH);
+            QColor pillCol = info.appAccent;
+            pillCol.setAlpha((isSelected || info.isGroupStart) ? 235 : 150);
+            painter->setPen(Qt::NoPen);
+            painter->setBrush(pillCol);
+            painter->drawRoundedRect(pillRect, 1.5, 1.5);
+        }
+
         auto icon = qvariant_cast<QIcon>(index.data(Qt::DecorationRole));
-        if (!icon.isNull()) {
-            icon.paint(painter, hdrIconRect);
+        int textLeft = static_cast<int>(cardRect.left()) + (hasAccent ? 13 : leftPad);
+        int iconRightForDot = textLeft;
+        if (!hasFloatingBadge) {
+            const int iconLeftOffset = leftPad + (hasAccent ? 5 : 0);
+            QRect hdrIconRect(static_cast<int>(cardRect.left()) + iconLeftOffset,
+                              static_cast<int>(hdrMidY) - iconDim / 2,
+                              iconDim, iconDim);
+            if (!icon.isNull()) {
+                icon.paint(painter, hdrIconRect);
+            }
+            textLeft = hdrIconRect.right() + iconTextGap;
+            iconRightForDot = hdrIconRect.right();
         }
 
         int rightLimit = static_cast<int>(cardRect.right()) - rightPad;
         rightLimit = paintKeycap(rightLimit, hdrMidY, keycapDim);
 
         auto drawHdrDot = [&](const QColor& col) {
-            if (rightLimit - 10 < hdrIconRect.right() + 28)
+            if (rightLimit - 10 < iconRightForDot + 28)
                 return;
             painter->setPen(Qt::NoPen);
             painter->setBrush(col);
@@ -270,7 +319,6 @@ void IconOnlyDelegate::paint(QPainter* painter, const QStyleOptionViewItem& opti
         if (isMinimized)
             drawHdrDot(m_isDark ? QColor(255, 255, 255, 165) : QColor(0, 0, 0, 110));
 
-        const int textLeft = hdrIconRect.right() + iconTextGap;
         const int textW = qMax(0, rightLimit - textLeft);
         if (textW > 6) {
             const QString titleText = info.title.isEmpty() ? info.appName : info.title;
@@ -287,11 +335,6 @@ void IconOnlyDelegate::paint(QPainter* painter, const QStyleOptionViewItem& opti
             drawHighlightedText(painter, titleRect, titleText, titleFont, titleColor, matchColor, m_searchQuery);
         }
 
-        // 卡片内凹缩略图井（与 Widget::syncCardThumbnails 像素严格对齐）
-        const QRectF wellRect(cardRect.left() + 5.0,
-                              cardRect.top() + m_cardHeaderH + 2.0,
-                              cardRect.width() - 10.0,
-                              cardRect.height() - m_cardHeaderH - 7.0);
         if (wellRect.width() > 16.0 && wellRect.height() > 16.0) {
             const QPainterPath wellPath = Util::continuousRoundedRectPath(wellRect, 7.0);
             painter->setBrush(m_isDark ? QColor(0, 0, 0, 74) : QColor(15, 23, 42, 18));

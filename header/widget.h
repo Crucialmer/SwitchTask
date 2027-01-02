@@ -18,6 +18,10 @@ struct WindowInfo {
     HWND hwnd = nullptr;
     QString exePath; // 所属进程路径（图标回退/标签兜底用）
     QString appName; // 预解析的可执行文件基础名（紧凑列表副标题，零磁盘 I/O）
+    QString aumid;   // AppUserModelID（任务栏固定顺序匹配与同应用分组键）
+    QColor appAccent; // 图标提取的主品牌色（缩略图卡片顶栏微光与分组锚点）
+    bool isGroupStart = false; // 是否为同软件分组的第一张卡片
+    int groupSize = 1;         // 所属连续分组的窗口数
     bool isMinimized = false;
     bool isOnOtherDesktop = false;
 };
@@ -42,6 +46,7 @@ class IconOnlyDelegate;
 class QLineEdit;
 class QVariantAnimation;
 class ThumbnailPopupWidget;
+class CardBadgeOverlay;
 
 class Widget : public QWidget {
     Q_OBJECT
@@ -53,6 +58,7 @@ protected:
     void paintEvent(QPaintEvent* event) override;
     void showEvent(QShowEvent* event) override;
     void hideEvent(QHideEvent* event) override;
+    void moveEvent(QMoveEvent* event) override;
     void resizeEvent(QResizeEvent* event) override;
     void mousePressEvent(QMouseEvent* event) override;
     void mouseMoveEvent(QMouseEvent* event) override;
@@ -125,6 +131,7 @@ private:
     void hideThumbnails();
     /// 应用当前深浅色主题：底部标题颜色、选中/悬停/描边色、面板与列表重绘
     void applyTheme();
+    bool shouldUseTaskbarOrder() const;
     void sortGroupWindows(QList<HWND>& windows, const QString& exePath);
     QList<HWND> buildGroupWindowOrder(const QString& exePath);
     static HWND rotateWindowInGroup(const QList<HWND>& windows, HWND current, bool forward = true);
@@ -138,6 +145,11 @@ private:
     const QMargins ListWidgetMargin{24, 24, 24, 24}; // 左/上/右参与布局；bottom 为 marginsAdded 占位（底边距由“文字等距”规则动态计算）
     /// exePath -> (HWND, time)
     QHash<QString, QHash<HWND, QDateTime>> winActiveOrder;
+    QHash<QString, quint64> appFirstSeenOrder;
+    QHash<HWND, quint64> winFirstSeenOrder;
+    quint64 nextSeenSeq = 1;
+    HWND lastMruTopHwnd = nullptr;
+    HWND lastMruSecondHwnd = nullptr;
     QList<HWND> groupWindowOrder; // for Alt+` 同组窗口切换
 
     // --- Liquid Glass 主题、滑动透镜与舞台微光状态缓存（applyTheme 更新；paintEvent 零 QSettings 读取）---
@@ -161,6 +173,7 @@ private:
     int cardRows = 1;
     int thumbCardHeaderH = 36;
     QHash<HWND, HTHUMBNAIL> cardThumbnails;
+    CardBadgeOverlay* cardBadgeOverlay = nullptr;
     QList<WindowInfo> allWindows;
     QLineEdit* searchEdit = nullptr;
     bool searchMode = false;

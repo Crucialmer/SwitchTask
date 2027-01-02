@@ -259,6 +259,51 @@ void testThumbCardMetrics() {
     }
 }
 
+void testTaskbarOrderSort() {
+    // 1. AutomationId / exe 名 / 窗口数量后缀规范化
+    CHECK(CoreLogic::normalizeTaskbarAppId("Appid: Microsoft.VisualStudioCode") == "microsoft.visualstudiocode");
+    CHECK(CoreLogic::normalizeTaskbarAppId("Appid: C:/Apps/Foo.exe") == "c:\\apps\\foo.exe");
+    CHECK(CoreLogic::extractExeNameFromAppId("c:\\apps\\foo.exe") == "foo");
+    CHECK(CoreLogic::extractExeNameFromAppId("microsoft.visualstudiocode").isEmpty());
+    CHECK(CoreLogic::stripTaskbarWindowCountSuffix("Google Chrome - 3 个运行窗口") == "google chrome");
+    CHECK(CoreLogic::stripTaskbarWindowCountSuffix("Visual Studio Code - 2 running windows") == "visual studio code");
+
+    // 2. 四级任务栏顺序匹配
+    const QList<CoreLogic::TaskbarOrderEntry> entries = {
+        {QStringLiteral("chrome"), QString(), QStringLiteral("google chrome - 2 个运行窗口"), 0},
+        {QStringLiteral("microsoft.visualstudiocode"), QString(), QStringLiteral("visual studio code"), 1},
+        {QStringLiteral("{6d809377-6af0-444b-8957-a3773f02200e}\\wechat\\wechat.exe"), QStringLiteral("wechat"), QStringLiteral("微信"), 2},
+        {QStringLiteral("d:\\tools\\customapp.exe"), QStringLiteral("customapp"), QStringLiteral("customapp"), 3},
+        {QString(), QString(), QStringLiteral("记事本 - 1 个运行窗口"), 4},
+    };
+    CHECK(CoreLogic::matchTaskbarRank(entries, "Chrome", "C:\\Program Files\\Google\\Chrome\\chrome.exe", "chrome", "GitHub") == 0);
+    CHECK(CoreLogic::matchTaskbarRank(entries, "Microsoft.VisualStudioCode", "C:\\VSCode\\Code.exe", "Code", "main.cpp") == 1);
+    CHECK(CoreLogic::matchTaskbarRank(entries, "", "C:\\Program Files\\WeChat\\WeChat.exe", "wechat", "聊天") == 2);
+    CHECK(CoreLogic::matchTaskbarRank(entries, "", "D:\\Tools\\CustomApp.exe", "CustomApp", "仪表盘") == 3);
+    CHECK(CoreLogic::matchTaskbarRank(entries, "", "C:\\Windows\\notepad.exe", "notepad", "无标题 - 记事本") == 4);
+    CHECK(CoreLogic::matchTaskbarRank(entries, "", "C:\\Unknown\\Foo.exe", "foo", "未知") == INT_MAX);
+
+    // 3. 固定任务栏顺序 + 同软件聚拢 + 组内按首次出现序稳定排列
+    const QList<CoreLogic::WindowSortKey> keys = {
+        {0, "app_unmatched_b", INT_MAX, 50, 50},
+        {1, "app_code",        1,       10, 22}, // Code 窗口2（晚打开）
+        {2, "app_unmatched_a", INT_MAX, 40, 40},
+        {3, "app_chrome",      0,       5,  15}, // Chrome 窗口2
+        {4, "app_code",        1,       10, 20}, // Code 窗口1（早打开）
+        {5, "app_chrome",      0,       5,  11}, // Chrome 窗口1
+    };
+    const auto sorted = CoreLogic::sortIndicesTaskbarOrder(keys);
+    const QList<int> expected = {5, 3, 4, 1, 2, 0};
+    CHECK(sorted == expected);
+
+    // 4. 固定排序下呼出时选中框自动落到上一个活跃窗口
+    const QList<quintptr> hwnds = {101, 102, 201, 202, 301};
+    CHECK(CoreLogic::pickInitialFocusRow(hwnds, 101, 202, 102) == 3);
+    CHECK(CoreLogic::pickInitialFocusRow(hwnds, 202, 202, 301) == 4);
+    CHECK(CoreLogic::pickInitialFocusRow(hwnds, 101, 999, 888) == 1);
+    CHECK(CoreLogic::pickInitialFocusRow({101}, 101, 101, 0) == 0);
+}
+
 } // namespace
 
 int main(int argc, char* argv[]) {
@@ -273,6 +318,7 @@ int main(int argc, char* argv[]) {
     testFindMatchSpans();
     testPillCardMetrics();
     testThumbCardMetrics();
+    testTaskbarOrderSort();
 
     if (g_failures > 0) {
         qCritical() << "SwitchTaskTests failed:" << g_failures << "assertion(s).";

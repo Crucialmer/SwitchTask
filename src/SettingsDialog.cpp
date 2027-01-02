@@ -318,6 +318,16 @@ void SettingsDialog::setupUi() {
     }, cardBehavior);
     layoutBehavior->addWidget(lblDesktopScope);
     layoutBehavior->addWidget(m_desktopScopeSeg);
+
+    auto* lblWindowOrder = new QLabel(QStringLiteral("窗口排序方式"), cardBehavior);
+    lblWindowOrder->setObjectName("label_dim");
+    m_windowOrderSeg = new MacSegmentedControl({
+        QStringLiteral("卡片按任务栏 (推荐)"),
+        QStringLiteral("全部任务栏序"),
+        QStringLiteral("最近使用")
+    }, cardBehavior);
+    layoutBehavior->addWidget(lblWindowOrder);
+    layoutBehavior->addWidget(m_windowOrderSeg);
     contentLayout->addWidget(cardBehavior);
 
     // 卡片 5：界面外观主题（仅作用于系统托盘右键弹出窗口）
@@ -453,6 +463,10 @@ void SettingsDialog::setupUi() {
         CFG.setVirtualDesktopScope(index == 1 ? AllDesktops : CurrentDesktopOnly);
     });
 
+    connect(m_windowOrderSeg, &MacSegmentedControl::currentIndexChanged, this, [](int index) {
+        CFG.setWindowOrder(static_cast<WindowOrder>(qBound(0, index, 2)));
+    });
+
     connect(m_editConfigBtn, &QPushButton::clicked, this, [] {
         CFG.editConfigFile();
     });
@@ -549,6 +563,7 @@ void SettingsDialog::showEvent(QShowEvent* event) {
         const QSignalBlocker b8(m_thumbnailSeg);
         const QSignalBlocker b9(m_layoutSeg);
         const QSignalBlocker b10(m_desktopScopeSeg);
+        const QSignalBlocker b11(m_windowOrderSeg);
 
         m_startupSwitch->setChecked(Startup::isOn(), false);
         m_monitorSeg->setCurrentIndex(CFG.getDisplayMonitor() == MouseMonitor ? 0 : 1, false);
@@ -560,6 +575,7 @@ void SettingsDialog::showEvent(QShowEvent* event) {
         m_switchBehaviorSeg->setCurrentIndex(CFG.getSwitchBehavior() == SwitchReleaseAlt ? 1 : 0, false);
         m_ignoreFullscreenSwitch->setChecked(CFG.getIgnoreFullscreenApps(), false);
         m_desktopScopeSeg->setCurrentIndex(CFG.getVirtualDesktopScope() == AllDesktops ? 1 : 0, false);
+        m_windowOrderSeg->setCurrentIndex(static_cast<int>(CFG.getWindowOrder()), false);
 
         const auto theme = CFG.getThemeMode();
         const int themeIdx = (theme == ThemeAuto) ? 0 : ((theme == ThemeLight) ? 1 : 2);

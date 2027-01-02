@@ -58,6 +58,7 @@ int main(int argc, char* argv[]) {
     auto winSwitcher = std::make_unique<Widget>();
     winSwitcher->prepareListWidget(); // 优化：对ListWidget进行预先初始化，首次执行`setCurrentRow`特别耗时(472ms)
     Util::startIconPrefetch(); // 图标后台预取：新应用图标由工作线程提前提取，弹窗时无需首次同步等待
+    Util::startTaskbarOrderRefresh(); // 后台异步刷新任务栏按钮顺序（UI Automation，零阻塞弹窗）
 
     QObject::connect(&a, &QApplication::aboutToQuit, []() {
         unhookWinEvent();

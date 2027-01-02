@@ -11,6 +11,8 @@
 #include <QtGlobal>
 #include <QtMath>
 #include <algorithm>
+#include <climits>
+#include <QHash>
 
 /// 纯逻辑核心（仅依赖 Qt::Core）：供主程序与 CTest 单元测试直接复用，杜绝重构静默回归
 namespace CoreLogic {
@@ -393,6 +395,186 @@ namespace CoreLogic {
         m.panelW = qMin(availW, m.listW + marginLR * 2);
         m.panelH = qMin(availH, chromeH + m.listH);
         return m;
+    }
+
+    struct TaskbarOrderEntry {
+        QString appId;   // 规范化（去除 "Appid:" 前缀、'/'→'\\'、全小写）
+        QString exeName; // 若 appId 以 .exe 结尾，则为不含扩展名的小写基础名
+        QString label;   // 按钮无障碍名称（全小写）
+        int rank = 0;    // 从左到右（竖排从上到下）序号
+    };
+
+    /// 规范化 Windows 11/10 任务栏按钮 AutomationId（去除 "Appid:" 前缀、斜杠统一为反斜杠、小写）
+    inline QString normalizeTaskbarAppId(const QString& raw) {
+        QString s = raw.trimmed();
+        if (s.startsWith(QStringLiteral("appid:"), Qt::CaseInsensitive)) {
+            s = s.mid(6).trimmed();
+        }
+        s.replace(QLatin1Char('/'), QLatin1Char('\\'));
+        return s.toLower();
+    }
+
+    /// 若规范化 appId 以 .exe 结尾，提取小写基础文件名（不含扩展名）
+    inline QString extractExeNameFromAppId(const QString& normalizedAppId) {
+        if (!normalizedAppId.endsWith(QStringLiteral(".exe"), Qt::CaseInsensitive))
+            return {};
+        return extractExeBaseName(normalizedAppId).toLower();
+    }
+
+    /// 剥离任务栏分组按钮的窗口数量后缀（中英文：" - 3 个运行窗口" / " - 2 running windows"）
+    inline QString stripTaskbarWindowCountSuffix(const QString& label) {
+        static const QRegularExpression kSuffix(
+            QStringLiteral(R"(\s*[-–—]\s*\d+\s*(?:running\s+windows?|个运行窗口)\s*$)"),
+            QRegularExpression::CaseInsensitiveOption
+        );
+        QString s = label;
+        s.remove(kSuffix);
+        return s.trimmed().toLower();
+    }
+
+    /// 按 4 级优先级匹配窗口对应的任务栏序号：AUMID → 完整路径 → exe 名 → 按钮标题
+    inline int matchTaskbarRank(
+        const QList<TaskbarOrderEntry>& entries,
+        const QString& aumid,
+        const QString& exePath,
+        const QString& appName,
+        const QString& title
+    ) {
+        if (entries.isEmpty())
+            return INT_MAX;
+
+        const QString aumidL = aumid.trimmed().toLower();
+        QString exeL = exePath.trimmed().toLower();
+        exeL.replace(QLatin1Char('/'), QLatin1Char('\\'));
+        const QString appL = appName.trimmed().toLower();
+        const QString titleL = title.trimmed().toLower();
+
+        // 1. 精确 AUMID 匹配
+        if (!aumidL.isEmpty()) {
+            for (const auto& e : entries) {
+                if (!e.appId.isEmpty() && e.appId == aumidL)
+                    return e.rank;
+            }
+        }
+
+        // 2. 完整可执行路径匹配（兼容 Windows KnownFolder {GUID}\... 格式）
+        if (!exeL.isEmpty()) {
+            for (const auto& e : entries) {
+                if (e.appId.isEmpty())
+                    continue;
+                if (e.appId == exeL)
+                    return e.rank;
+                if (e.appId.startsWith(QLatin1Char('{'))) {
+                    const qsizetype braceEnd = e.appId.indexOf(QStringLiteral("}\\"));
+                    if (braceEnd > 0) {
+                        const QString suffix = e.appId.mid(braceEnd + 1); // 以 '\' 开头
+                        if (!suffix.isEmpty() && exeL.endsWith(suffix))
+                            return e.rank;
+                    }
+                }
+            }
+        }
+
+        // 3. 可执行文件基础名匹配
+        if (!appL.isEmpty()) {
+            const QString dotApp = QLatin1Char('.') + appL + QLatin1Char('_');
+            const QString appDot = appL + QLatin1Char('.');
+            const QString tailExe = QLatin1Char('\\') + appL + QStringLiteral(".exe");
+            for (const auto& e : entries) {
+                if (e.exeName == appL ||
+                    e.appId == appL ||
+                    e.appId.startsWith(appDot) ||
+                    e.appId.contains(dotApp) ||
+                    e.appId.endsWith(tailExe)) {
+                    return e.rank;
+                }
+            }
+        }
+
+        // 4. 任务栏按钮标题兜底匹配（长度 >= 2，防单字误命中）
+        if (!titleL.isEmpty()) {
+            for (const auto& e : entries) {
+                if (e.label.isEmpty())
+                    continue;
+                const QString cleanLabel = stripTaskbarWindowCountSuffix(e.label);
+                if (cleanLabel.size() >= 2 && (titleL.contains(cleanLabel) || cleanLabel.contains(titleL)))
+                    return e.rank;
+            }
+        }
+
+        return INT_MAX;
+    }
+
+    struct WindowSortKey {
+        int originalIndex = 0;
+        QString groupKey;
+        int taskbarRank = INT_MAX;
+        quint64 appFirstSeen = 0;
+        quint64 winFirstSeen = 0;
+    };
+
+    /// 按「任务栏顺序 → 同软件首次出现序 → 组内窗口首次出现序」输出稳定索引排序（空间记忆核心）
+    inline QList<int> sortIndicesTaskbarOrder(const QList<WindowSortKey>& keys) {
+        QHash<QString, int> groupMinRank;
+        QHash<QString, quint64> groupMinAppSeen;
+        for (const auto& k : keys) {
+            auto rIt = groupMinRank.find(k.groupKey);
+            if (rIt == groupMinRank.end())
+                groupMinRank.insert(k.groupKey, k.taskbarRank);
+            else if (k.taskbarRank < rIt.value())
+                rIt.value() = k.taskbarRank;
+
+            auto sIt = groupMinAppSeen.find(k.groupKey);
+            if (sIt == groupMinAppSeen.end())
+                groupMinAppSeen.insert(k.groupKey, k.appFirstSeen);
+            else if (k.appFirstSeen < sIt.value())
+                sIt.value() = k.appFirstSeen;
+        }
+
+        QList<int> indices;
+        indices.reserve(keys.size());
+        for (int i = 0; i < keys.size(); ++i)
+            indices.append(i);
+
+        std::sort(indices.begin(), indices.end(), [&](int aIdx, int bIdx) {
+            const auto& a = keys.at(aIdx);
+            const auto& b = keys.at(bIdx);
+            const int rankA = groupMinRank.value(a.groupKey, INT_MAX);
+            const int rankB = groupMinRank.value(b.groupKey, INT_MAX);
+            if (rankA != rankB) return rankA < rankB;
+            const quint64 seenA = groupMinAppSeen.value(a.groupKey, 0);
+            const quint64 seenB = groupMinAppSeen.value(b.groupKey, 0);
+            if (seenA != seenB) return seenA < seenB;
+            if (a.groupKey != b.groupKey) return a.groupKey < b.groupKey;
+            if (a.winFirstSeen != b.winFirstSeen) return a.winFirstSeen < b.winFirstSeen;
+            return a.originalIndex < b.originalIndex;
+        });
+        return indices;
+    }
+
+    /// 固定排序下呼出时自动将选中框落到「上一个活跃窗口」所在的卡片位置（卡片不动，光标智能落位）
+    inline int pickInitialFocusRow(
+        const QList<quintptr>& orderedHwnds,
+        quintptr foregroundHwnd,
+        quintptr mruTopHwnd,
+        quintptr mruSecondHwnd
+    ) {
+        const int n = orderedHwnds.size();
+        if (n <= 1)
+            return 0;
+        if (mruTopHwnd != 0 && mruTopHwnd != foregroundHwnd) {
+            const int idx = orderedHwnds.indexOf(mruTopHwnd);
+            if (idx >= 0) return idx;
+        }
+        if (mruSecondHwnd != 0 && mruSecondHwnd != foregroundHwnd) {
+            const int idx = orderedHwnds.indexOf(mruSecondHwnd);
+            if (idx >= 0) return idx;
+        }
+        for (int i = 0; i < n; ++i) {
+            if (orderedHwnds.at(i) != foregroundHwnd)
+                return i;
+        }
+        return 0;
     }
 
 } // namespace CoreLogic

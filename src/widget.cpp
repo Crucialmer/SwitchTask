@@ -20,6 +20,7 @@
 #include <QEasingCurve>
 #include <QSignalBlocker>
 #include <QShowEvent>
+#include <QMoveEvent>
 #include <QResizeEvent>
 #include <QEvent>
 #include <QImage>
@@ -38,6 +39,7 @@
 #include "utils/Theme.h"
 #include "utils/MacToast.h"
 #include "ThumbnailPreview.h"
+#include "CardBadgeOverlay.h"
 
 // 耗时探针：默认关闭，SWITCHTASK_TIMING=1 时用 qInfo 输出各阶段耗时（qInfo 不受 QT_NO_DEBUG_OUTPUT 影响）
 static const bool kTimingEnabled = qEnvironmentVariableIsSet("SWITCHTASK_TIMING");
@@ -122,7 +124,11 @@ Widget::Widget(QWidget* parent) : QWidget(parent), ui(new Ui::Widget) {
     fadeAnim->setDuration(70);
     fadeAnim->setEasingCurve(QEasingCurve::OutCubic);
     connect(fadeAnim, &QVariantAnimation::valueChanged, this, [this](const QVariant& v) {
-        setWindowOpacity(v.toReal());
+        const qreal opacity = v.toReal();
+        setWindowOpacity(opacity);
+        if (cardBadgeOverlay && cardBadgeOverlay->isVisible()) {
+            cardBadgeOverlay->setWindowOpacity(opacity);
+        }
     });
 
     stageHoverAnim = new QVariantAnimation(this);
@@ -184,6 +190,7 @@ Widget::Widget(QWidget* parent) : QWidget(parent), ui(new Ui::Widget) {
 
     // 方案 1 悬浮卡片窗口改为按需懒加载（默认方案 2 舞台模式下零额外窗口句柄开销）
     popupWidget = nullptr;
+    cardBadgeOverlay = new CardBadgeOverlay(this);
 
     // 深浅色主题：面板/标题/选中底配色随系统自动切换（config.ini 的 ThemeMode 可强制 light/dark）
     applyTheme();
@@ -203,6 +210,9 @@ Widget::Widget(QWidget* parent) : QWidget(parent), ui(new Ui::Widget) {
         if (cur) {
             showLabelForItem(cur);
             updateSelectionLens(this->isVisible());
+            if (cachedLayout == LayoutThumbCards && cardBadgeOverlay && cardBadgeOverlay->isVisible()) {
+                cardBadgeOverlay->setSelectedHwnd(cur->data(Qt::UserRole).value<WindowInfo>().hwnd);
+            }
             // 鼠标无按键移动（悬停快扫）走 16ms 合帧防抖，键盘切换即时同步缩略图
             const bool isHoverOnly = (QApplication::mouseButtons() == Qt::NoButton) && lw->viewport()->underMouse();
             updateThumbnailForCurrentItem(isHoverOnly);
@@ -269,9 +279,17 @@ void Widget::showEvent(QShowEvent* event) {
     updateSelectionLens(false);
 }
 
+void Widget::moveEvent(QMoveEvent* event) {
+    QWidget::moveEvent(event);
+    if (cardBadgeOverlay && cardBadgeOverlay->isVisible())
+        cardBadgeOverlay->syncGeometry(this);
+}
+
 void Widget::resizeEvent(QResizeEvent* event) {
     QWidget::resizeEvent(event);
     applyWindowContinuousRegion(hWnd(), QRectF(rect()), 24.0, devicePixelRatioF(), cachedTransparent);
+    if (cardBadgeOverlay && cardBadgeOverlay->isVisible())
+        cardBadgeOverlay->syncGeometry(this);
 }
 
 void Widget::hideEvent(QHideEvent* event) {
@@ -465,6 +483,8 @@ bool Widget::forceShow() {
     }
     updateSelectionLens(false);
     updateThumbnailForCurrentItem();
+    if (cachedLayout == LayoutThumbCards)
+        syncCardThumbnails();
     if (kTimingEnabled)
         qInfo().nospace() << "[timing] forceShow " << fgTimer.elapsed() << "ms foreground=" << isForeground();
     return isForeground();
@@ -834,6 +854,26 @@ void Widget::applySearchFilter() {
             filtered.append(info);
         }
     }
+    // 重新标注过滤后连续同软件分组
+    for (int i = 0; i < filtered.size();) {
+        const QString gKey = !filtered.at(i).aumid.isEmpty()
+            ? filtered.at(i).aumid.toLower()
+            : filtered.at(i).exePath.toLower();
+        int j = i + 1;
+        while (j < filtered.size()) {
+            const QString nKey = !filtered.at(j).aumid.isEmpty()
+                ? filtered.at(j).aumid.toLower()
+                : filtered.at(j).exePath.toLower();
+            if (nKey != gKey) break;
+            ++j;
+        }
+        const int gSize = j - i;
+        for (int k = i; k < j; ++k) {
+            filtered[k].isGroupStart = (k == i);
+            filtered[k].groupSize = gSize;
+        }
+        i = j;
+    }
     populateListFromWindows(filtered, nullptr, filtered.isEmpty() ? -1 : 0, true);
     if (filtered.isEmpty()) {
         ui->label->clear();
@@ -1152,6 +1192,7 @@ void Widget::notifyWindowDestroyed(HWND hwnd) {
             ++it;
     }
     groupWindowOrder.removeAll(hwnd);
+    winFirstSeenOrder.remove(hwnd);
     allWindows.erase(std::remove_if(allWindows.begin(), allWindows.end(), [hwnd](const WindowInfo& info) {
         return info.hwnd == hwnd;
     }), allWindows.end());
@@ -1196,7 +1237,12 @@ void Widget::notifyWindowDestroyed(HWND hwnd) {
     }
 }
 
-/// collect, filter, sort Windows for presentation（每个窗口独立一项，按各自最近活跃排序）
+bool Widget::shouldUseTaskbarOrder() const {
+    const auto order = CFG.getWindowOrder();
+    return (order == OrderTaskbar) || (order == OrderAuto && CFG.getSwitcherLayout() == LayoutThumbCards);
+}
+
+/// collect, filter, sort Windows for presentation（支持任务栏固定顺序 + 同软件聚拢，或最近使用 MRU）
 QList<WindowInfo> Widget::prepareWindowList() {
     QHash<HWND, QString> pathMap; // 枚举时顺带解析进程路径（单趟完成，避免逐窗口重复查询）
     QHash<HWND, QString> classMap; // 枚举时顺带带回类名（省去逐窗口再次 GetClassName）
@@ -1222,32 +1268,122 @@ QList<WindowInfo> Widget::prepareWindowList() {
             ++it;
     }
 
+    for (auto it = winFirstSeenOrder.begin(); it != winFirstSeenOrder.end();) {
+        if (!validHwnds.contains(it.key()))
+            it = winFirstSeenOrder.erase(it);
+        else
+            ++it;
+    }
+
+    // 记录当前最活跃的前两个有效窗口，供固定排序模式下智能落位光标
+    lastMruTopHwnd = nullptr;
+    lastMruSecondHwnd = nullptr;
+    {
+        QList<QPair<QDateTime, HWND>> mruPairs;
+        mruPairs.reserve(winOrder.size());
+        for (auto it = winOrder.begin(); it != winOrder.end(); ++it) {
+            if (it.key() != this->hWnd() && it.value().isValid())
+                mruPairs.append({it.value(), it.key()});
+        }
+        std::sort(mruPairs.begin(), mruPairs.end(), [](const auto& a, const auto& b) {
+            return a.first > b.first;
+        });
+        if (!mruPairs.isEmpty()) lastMruTopHwnd = mruPairs.at(0).second;
+        if (mruPairs.size() >= 2) lastMruSecondHwnd = mruPairs.at(1).second;
+    }
+
+    const bool useTaskbar = shouldUseTaskbarOrder();
+    if (useTaskbar) {
+        Util::requestTaskbarOrderRefreshAsync();
+    }
+
     QList<WindowInfo> winList;
     winList.reserve(list.size());
+    QSet<QString> activeGroupKeys;
     for (auto hwnd: list) {
         if (hwnd == this->hWnd()) continue; // skip self
         const auto path = pathMap.value(hwnd); // 路径已在枚举（过滤）时解析，不再重复查询
         if (path.isEmpty()) continue; // TODO 可能需要管理员权限
-        winList.append({
-            Util::getWindowTitle(hwnd),
-            classMap.value(hwnd),
-            hwnd,
-            path,
-            CoreLogic::extractExeBaseName(path),
-            static_cast<bool>(IsIconic(hwnd)),
-            otherDesktopMap.value(hwnd, false)
+        WindowInfo info;
+        info.title = Util::getWindowTitle(hwnd);
+        info.className = classMap.value(hwnd);
+        info.hwnd = hwnd;
+        info.exePath = path;
+        info.appName = CoreLogic::extractExeBaseName(path);
+        if (useTaskbar) {
+            info.aumid = Util::getWindowAumid(hwnd);
+        }
+        info.isMinimized = static_cast<bool>(IsIconic(hwnd));
+        info.isOnOtherDesktop = otherDesktopMap.value(hwnd, false);
+        activeGroupKeys.insert(!info.aumid.isEmpty() ? info.aumid.toLower() : info.exePath.toLower());
+        winList.append(std::move(info));
+    }
+
+    if (useTaskbar) {
+        for (auto it = appFirstSeenOrder.begin(); it != appFirstSeenOrder.end();) {
+            if (!activeGroupKeys.contains(it.key()))
+                it = appFirstSeenOrder.erase(it);
+            else
+                ++it;
+        }
+        const auto taskbarEntries = Util::getCachedTaskbarOrder();
+        QList<CoreLogic::WindowSortKey> keys;
+        keys.reserve(winList.size());
+        for (int i = 0; i < winList.size(); ++i) {
+            const auto& info = winList.at(i);
+            const QString gKey = !info.aumid.isEmpty() ? info.aumid.toLower() : info.exePath.toLower();
+            if (!winFirstSeenOrder.contains(info.hwnd))
+                winFirstSeenOrder.insert(info.hwnd, nextSeenSeq++);
+            if (!appFirstSeenOrder.contains(gKey))
+                appFirstSeenOrder.insert(gKey, nextSeenSeq++);
+
+            CoreLogic::WindowSortKey k;
+            k.originalIndex = i;
+            k.groupKey = gKey;
+            k.taskbarRank = CoreLogic::matchTaskbarRank(taskbarEntries, info.aumid, info.exePath, info.appName, info.title);
+            k.appFirstSeen = appFirstSeenOrder.value(gKey);
+            k.winFirstSeen = winFirstSeenOrder.value(info.hwnd);
+            keys.append(std::move(k));
+        }
+
+        const auto sortedIdx = CoreLogic::sortIndicesTaskbarOrder(keys);
+        QList<WindowInfo> ordered;
+        ordered.reserve(winList.size());
+        for (int idx : sortedIdx)
+            ordered.append(winList.at(idx));
+        winList = std::move(ordered);
+    } else {
+        // 按窗口自身最近活跃时间排序（最新在前；无记录者排后，保持枚举序）
+        std::stable_sort(winList.begin(), winList.end(), [&winOrder](const WindowInfo& a, const WindowInfo& b) {
+            auto timeA = winOrder.value(a.hwnd);
+            auto timeB = winOrder.value(b.hwnd);
+            if (timeA.isNull() && timeB.isNull()) return false;
+            if (timeA.isValid() && timeB.isValid()) return timeA > timeB;
+            return timeA.isValid();
         });
     }
 
-    // 按窗口自身最近活跃时间排序（最新在前；无记录者排后，保持枚举序）
-    // stable_sort：无记录者互相等价，必须保持枚举序（与上述“无记录者排后，保持枚举序”的注释承诺一致）
-    std::stable_sort(winList.begin(), winList.end(), [&winOrder](const WindowInfo& a, const WindowInfo& b) {
-        auto timeA = winOrder.value(a.hwnd);
-        auto timeB = winOrder.value(b.hwnd);
-        if (timeA.isNull() && timeB.isNull()) return false;
-        if (timeA.isValid() && timeB.isValid()) return timeA > timeB;
-        return timeA.isValid();
-    });
+    // 标注连续同软件分组（用于卡片品牌色左侧锚点与组头高亮）
+    for (int i = 0; i < winList.size();) {
+        const QString gKey = !winList.at(i).aumid.isEmpty()
+            ? winList.at(i).aumid.toLower()
+            : winList.at(i).exePath.toLower();
+        int j = i + 1;
+        while (j < winList.size()) {
+            const QString nKey = !winList.at(j).aumid.isEmpty()
+                ? winList.at(j).aumid.toLower()
+                : winList.at(j).exePath.toLower();
+            if (nKey != gKey) break;
+            ++j;
+        }
+        const int gSize = j - i;
+        for (int k = i; k < j; ++k) {
+            winList[k].isGroupStart = (k == i);
+            winList[k].groupSize = gSize;
+        }
+        i = j;
+    }
+
     return winList;
 }
 
@@ -1337,36 +1473,50 @@ void Widget::populateListFromWindows(const QList<WindowInfo>& windows, QScreen* 
         for (int i = 0; i < qMin(oldCount, newCount); ++i) {
             auto* item = lw->item(i);
             const auto oldInfo = item->data(Qt::UserRole).value<WindowInfo>();
-            const auto& newInfo = windows.at(i);
+            WindowInfo newInfo = windows.at(i);
 
             const bool sameWindow = (oldInfo.hwnd == newInfo.hwnd);
             const bool samePath = (oldInfo.exePath == newInfo.exePath);
             const bool sameTitle = (oldInfo.title == newInfo.title);
             const bool sameAppName = (oldInfo.appName == newInfo.appName);
+            const bool sameAumid = (oldInfo.aumid == newInfo.aumid);
+            const bool sameGroup = (oldInfo.isGroupStart == newInfo.isGroupStart && oldInfo.groupSize == newInfo.groupSize);
             const bool sameMin = (oldInfo.isMinimized == newInfo.isMinimized);
             const bool sameDesktop = (oldInfo.isOnOtherDesktop == newInfo.isOnOtherDesktop);
             const bool sameGrid = (item->sizeHint() == targetItemSize);
 
-            if (sameWindow && samePath && sameTitle && sameAppName && sameMin && sameDesktop && sameGrid) {
+            if (sameWindow && samePath && sameTitle && sameAppName && sameAumid && sameGroup && sameMin && sameDesktop && sameGrid && oldInfo.appAccent.isValid()) {
                 continue;
             }
 
             if (sameWindow && samePath) {
+                if (oldInfo.appAccent.isValid() && sameAumid) {
+                    newInfo.appAccent = oldInfo.appAccent;
+                } else {
+                    const QString accentKey = !newInfo.aumid.isEmpty() ? newInfo.aumid : newInfo.exePath;
+                    newInfo.appAccent = Util::getAppAccentColor(accentKey, item->icon());
+                }
                 item->setData(Qt::UserRole, QVariant::fromValue(newInfo));
                 if (!sameGrid)
                     item->setSizeHint(targetItemSize);
                 continue;
             }
 
-            item->setIcon(resolveIcon(newInfo));
+            const QIcon icon = resolveIcon(newInfo);
+            const QString accentKey = !newInfo.aumid.isEmpty() ? newInfo.aumid : newInfo.exePath;
+            newInfo.appAccent = Util::getAppAccentColor(accentKey, icon);
+            item->setIcon(icon);
             item->setData(Qt::UserRole, QVariant::fromValue(newInfo));
             item->setSizeHint(targetItemSize);
         }
 
         // 3. 追加新增项
         for (int i = oldCount; i < newCount; ++i) {
-            const auto& newInfo = windows.at(i);
-            auto* item = new QListWidgetItem(resolveIcon(newInfo), {});
+            WindowInfo newInfo = windows.at(i);
+            const QIcon icon = resolveIcon(newInfo);
+            const QString accentKey = !newInfo.aumid.isEmpty() ? newInfo.aumid : newInfo.exePath;
+            newInfo.appAccent = Util::getAppAccentColor(accentKey, icon);
+            auto* item = new QListWidgetItem(icon, {});
             item->setData(Qt::UserRole, QVariant::fromValue(newInfo));
             item->setSizeHint(targetItemSize);
             lw->addItem(item);
@@ -1428,8 +1578,22 @@ bool Widget::prepareListWidget() {
         return false;
     }
 
-    // 初始选中行：首个 item 是前台窗口时选第二行（Ctrl+Tab 语义：先选中“上一个窗口”）
-    const int initialRow = (winList.size() >= 2 && winList.at(0).hwnd == GetForegroundWindow()) ? 1 : 0;
+    // 初始选中行：固定任务栏序下卡片不动、选中框自动落到“上一个活跃窗口”；MRU 模式下沿用次席策略
+    int initialRow = 0;
+    if (shouldUseTaskbarOrder()) {
+        QList<quintptr> hwnds;
+        hwnds.reserve(winList.size());
+        for (const auto& info : winList)
+            hwnds.append(reinterpret_cast<quintptr>(info.hwnd));
+        initialRow = CoreLogic::pickInitialFocusRow(
+            hwnds,
+            reinterpret_cast<quintptr>(GetForegroundWindow()),
+            reinterpret_cast<quintptr>(lastMruTopHwnd),
+            reinterpret_cast<quintptr>(lastMruSecondHwnd)
+        );
+    } else {
+        initialRow = (winList.size() >= 2 && winList.at(0).hwnd == GetForegroundWindow()) ? 1 : 0;
+    }
     populateListFromWindows(winList, screen, initialRow, true);
     const qint64 tRest = kTimingEnabled ? timing.restart() : 0;
 
@@ -2414,6 +2578,10 @@ void Widget::syncCardThumbnails() {
     }
 
     const qreal dpr = devicePixelRatioF();
+    QList<CardBadgeItem> badges;
+    badges.reserve(lw->count());
+    auto* curItem = lw->currentItem();
+
     for (int i = 0; i < lw->count(); ++i) {
         auto* item = lw->item(i);
         if (!item) continue;
@@ -2442,6 +2610,28 @@ void Widget::syncCardThumbnails() {
             props.fVisible = FALSE;
             DwmUpdateThumbnailProperties(hThumb, &props);
             continue;
+        }
+
+        // 收集左下角浮空毛玻璃应用角标（大卡 40px 底座 / 中卡 32px 底座；超密集小卡自动隐藏）
+        if (thumbCardHeaderH >= 30) {
+            const int plinth = (thumbCardHeaderH >= 35) ? 40 : 32;
+            const int inset = (thumbCardHeaderH >= 35) ? 8 : 6;
+            if (thumbWell.width() >= plinth + inset * 2 + 12 &&
+                thumbWell.height() >= plinth + inset * 2 + 12) {
+                CardBadgeItem b;
+                b.hwnd = info.hwnd;
+                b.badgeRect = QRectF(
+                    thumbWell.left() + inset,
+                    thumbWell.bottom() - inset - plinth + 1,
+                    plinth,
+                    plinth
+                );
+                b.icon = item->icon();
+                b.accent = info.appAccent;
+                b.isSelected = (item == curItem);
+                b.isOtherDesktop = info.isOnOtherDesktop;
+                badges.append(std::move(b));
+            }
         }
 
         SIZE srcSize = {0, 0};
@@ -2488,6 +2678,10 @@ void Widget::syncCardThumbnails() {
         }
         DwmUpdateThumbnailProperties(hThumb, &props);
     }
+
+    if (cardBadgeOverlay) {
+        cardBadgeOverlay->syncOver(this, badges, cachedIsDark, windowOpacity());
+    }
 }
 
 void Widget::unregisterAllCardThumbnails() {
@@ -2496,6 +2690,8 @@ void Widget::unregisterAllCardThumbnails() {
             DwmUnregisterThumbnail(it.value());
     }
     cardThumbnails.clear();
+    if (cardBadgeOverlay)
+        cardBadgeOverlay->hide();
 }
 
 void Widget::hideThumbnails() {
