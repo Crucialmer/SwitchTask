@@ -416,6 +416,9 @@ void Widget::keyPressEvent(QKeyEvent* event) {
         {Qt::Key_H, Qt::Key_Left},  // Vim ←
         {Qt::Key_L, Qt::Key_Right}, // Vim →
     };
+    // 记录非搜索模式下的 ESDF 纵向键，避免在单行经典图标网格中误触滚轮预览/最小化
+    const bool isEsdfVertical = !searchMode && !(modifiers & Qt::ControlModifier) &&
+                                (key == Qt::Key_E || key == Qt::Key_D);
     // ESDF 与 Vim 键先行归一化为方向键（搜索模式及 Ctrl 组合键下保持原语义）
     if (!searchMode && !(modifiers & Qt::ControlModifier)) {
         if (const int mapped = LetterArrows.value(key, 0); mapped != 0)
@@ -494,13 +497,17 @@ void Widget::keyPressEvent(QKeyEvent* event) {
                     }
                 }
                 lw->setCurrentRow(next);
-            } else {
+            } else if (searchMode) {
+                // 搜索模式下左右方向键用于移动输入框光标，保留 ↑/↓ 浏览单行搜索结果
                 cycleSelection(key == Qt::Key_Down);
             }
             return;
         }
         if (searchMode) {
             cycleSelection(key == Qt::Key_Down);
+            return;
+        }
+        if (isEsdfVertical) {
             return;
         }
         if (auto item = lw->currentItem()) {
