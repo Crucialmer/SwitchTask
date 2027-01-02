@@ -40,9 +40,9 @@ enum SwitchBehavior {
 };
 
 enum SwitcherLayout {
-    LayoutGrid,       // 0: 经典图标网格（默认）
+    LayoutGrid,       // 0: 经典图标网格
     LayoutPillCards,  // 1: 胶囊卡片视图（上方 50% 居中大舞台 + 下方对称胶囊标题卡）
-    LayoutThumbCards, // 2: 实时缩略图卡片矩阵（每张卡片内嵌独立 DWM GPU 实时画面）
+    LayoutThumbCards, // 2: 实时缩略图卡片矩阵（默认；每张卡片内嵌独立 DWM GPU 实时画面）
 };
 
 enum WindowOrder {
@@ -155,7 +155,7 @@ public:
         return m_cachedExcludedProcesses;
     }
 
-    /// 切换器布局模式：`SwitcherLayout = grid / pills / cards`（兼容旧版 `list -> pills`；默认 `grid`）
+    /// 切换器布局模式：`SwitcherLayout = cards / pills / grid`（兼容旧版 `list -> pills`；默认 `cards` 缩略图卡片）
     SwitcherLayout getSwitcherLayout() {
         ensureCache();
         return m_cachedLayout;
@@ -264,15 +264,15 @@ private:
         m_cachedIgnoreFullscreen = get("IgnoreFullscreenApps", true).toBool();
         m_cachedExcludedProcesses = CoreLogic::parseExcludedProcesses(get("ExcludedProcesses", QString()).toString());
 
-        const auto layoutRaw = get("SwitcherLayout", QStringLiteral("grid")).toString().trimmed().toLower();
-        if (layoutRaw == "pills" || layoutRaw == "pill" || layoutRaw == "list" || layoutRaw == "1")
-            m_cachedLayout = LayoutPillCards;
-        else if (layoutRaw == "cards" || layoutRaw == "card" || layoutRaw == "thumb" || layoutRaw == "thumbs" || layoutRaw == "2")
-            m_cachedLayout = LayoutThumbCards;
-        else {
-            if (!(layoutRaw == "grid" || layoutRaw == "0" || layoutRaw.isEmpty()))
-                qWarning() << "Invalid SwitcherLayout (expect grid/pills/cards), fallback to grid:" << layoutRaw;
+        const auto layoutRaw = get("SwitcherLayout", QStringLiteral("cards")).toString().trimmed().toLower();
+        if (layoutRaw == "grid" || layoutRaw == "0")
             m_cachedLayout = LayoutGrid;
+        else if (layoutRaw == "pills" || layoutRaw == "pill" || layoutRaw == "list" || layoutRaw == "1")
+            m_cachedLayout = LayoutPillCards;
+        else {
+            if (!(layoutRaw == "cards" || layoutRaw == "card" || layoutRaw == "thumb" || layoutRaw == "thumbs" || layoutRaw == "2" || layoutRaw.isEmpty()))
+                qWarning() << "Invalid SwitcherLayout (expect cards/pills/grid), fallback to cards:" << layoutRaw;
+            m_cachedLayout = LayoutThumbCards;
         }
 
         const auto desktopRaw = get("VirtualDesktopScope", QStringLiteral("current")).toString().trimmed().toLower();
@@ -303,7 +303,7 @@ private:
     ThumbnailMode m_cachedThumbMode = ThumbnailIntegrated;
     GlassStyle m_cachedGlassStyle = GlassClear;
     SwitchBehavior m_cachedSwitchBehavior = SwitchPinned;
-    SwitcherLayout m_cachedLayout = LayoutGrid;
+    SwitcherLayout m_cachedLayout = LayoutThumbCards;
     WindowOrder m_cachedWindowOrder = OrderAuto;
     VirtualDesktopScope m_cachedDesktopScope = CurrentDesktopOnly;
     bool m_cachedIgnoreFullscreen = true;

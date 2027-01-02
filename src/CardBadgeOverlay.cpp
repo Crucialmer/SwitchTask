@@ -37,13 +37,13 @@ void CardBadgeOverlay::syncOver(QWidget* host, const QList<CardBadgeItem>& items
 
     setGeometry(host->geometry());
     setWindowOpacity(opacity);
+    if (!isVisible())
+        show(); // 必须经由 Qt show() 映射并触发 paintEvent（单纯 Win32 SWP_SHOWWINDOW 会导致 isVisible() 恒为 false 不绘制）
     ensureClickThroughStyle();
 
     if (HWND hwnd = reinterpret_cast<HWND>(winId())) {
         SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0,
                      SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
-    } else if (!isVisible()) {
-        show();
     }
     update();
 }
@@ -86,7 +86,7 @@ void CardBadgeOverlay::paintEvent(QPaintEvent* event) {
         if (r.width() < 16.0 || r.height() < 16.0)
             continue;
 
-        const qreal cornerR = (r.width() >= 38.0) ? 10.0 : 8.5;
+        const qreal cornerR = (r.width() >= 34.0) ? 9.5 : 8.0;
 
         // 双层柔和环境投影：确保角标在深色/浅色任意画面角落都清晰悬浮
         painter.setPen(Qt::NoPen);
@@ -131,7 +131,7 @@ void CardBadgeOverlay::paintEvent(QPaintEvent* event) {
 
         // 居中高清应用图标
         if (!item.icon.isNull()) {
-            const qreal pad = (r.width() >= 38.0) ? 5.0 : 4.0;
+            const qreal pad = (r.width() >= 34.0) ? 5.0 : 4.0;
             const QRect iconRect = r.adjusted(pad, pad, -pad, -pad).toAlignedRect();
             if (item.isOtherDesktop)
                 painter.setOpacity(0.85);

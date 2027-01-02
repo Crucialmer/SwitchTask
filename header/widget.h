@@ -78,6 +78,7 @@ public:
     bool prepareListWidget();
     Q_INVOKABLE bool requestShow();
     Q_INVOKABLE void requestShowPinned(); // Ctrl+Alt+Tab：松开按键后保持显示，Enter/点击确认，Esc 取消
+    Q_INVOKABLE void requestClose();      // 呼出状态下再次按 Alt+Tab 关闭切换器
     void notifyForegroundChanged(HWND hwnd, ForegroundChangeSource source);
     /// 已知进程路径的捷径（如弹窗条目自带的 exePath）：跳过滤镜与路径查询，直接记录（条目已通过枚举过滤）
     void notifyForegroundChanged(HWND hwnd, const QString& knownPath, ForegroundChangeSource source);
@@ -168,8 +169,8 @@ private:
     QRectF quickSearchRect;
     int hoveredQuickBtn = 0; // 0=无, 1=最小化/还原, 2=关闭, 3=搜索
 
-    // --- v4.2 三态中轴对称布局、实时多路缩略图卡片、即时搜索与入场淡入状态 ---
-    SwitcherLayout cachedLayout = LayoutGrid;
+    // --- v4.4 三态中轴对称布局、实时多路缩略图卡片、即时搜索与入场淡入状态 ---
+    SwitcherLayout cachedLayout = LayoutThumbCards;
     int cardCols = 1;
     int cardRows = 1;
     int thumbCardHeaderH = 36;

@@ -210,7 +210,7 @@ void SettingsDialog::setupUi() {
     m_layoutSeg = new MacSegmentedControl({
         QStringLiteral("经典图标网格"),
         QStringLiteral("胶囊卡片"),
-        QStringLiteral("缩略图卡片")
+        QStringLiteral("缩略图卡片 (推荐)")
     }, cardThumb);
 
     layoutThumb->addLayout(headerThumbRow);

@@ -248,13 +248,7 @@ void IconOnlyDelegate::paint(QPainter* painter, const QStyleOptionViewItem& opti
                               cardRect.width() - 10.0,
                               cardRect.height() - m_cardHeaderH - 7.0);
 
-        // 判定是否启用左下角浮空毛玻璃大图标角标（条件与 syncCardThumbnails 严格一致）
-        const int badgePlinth = isLargeCard ? 40 : 32;
-        const int badgeInset = isLargeCard ? 8 : 6;
         const bool noThumb = !m_thumbEnabled || m_noThumbHwnds.contains(info.hwnd);
-        const bool hasFloatingBadge = !noThumb && m_cardHeaderH >= 30 &&
-            (wellRect.width() - 4.0 >= badgePlinth + badgeInset * 2 + 12) &&
-            (wellRect.height() - 4.0 >= badgePlinth + badgeInset * 2 + 12);
 
         // 方案 B：顶栏品牌主色微光氛围 + 左侧分组锚点竖条（相邻同软件自然成块）
         const bool hasAccent = info.appAccent.isValid();
@@ -284,20 +278,17 @@ void IconOnlyDelegate::paint(QPainter* painter, const QStyleOptionViewItem& opti
             painter->drawRoundedRect(pillRect, 1.5, 1.5);
         }
 
+        // 顶栏始终呈现高清软件图标（位于品牌色锚点竖条右侧），与缩略图左下角浮空毛玻璃角标呼应
         auto icon = qvariant_cast<QIcon>(index.data(Qt::DecorationRole));
-        int textLeft = static_cast<int>(cardRect.left()) + (hasAccent ? 13 : leftPad);
-        int iconRightForDot = textLeft;
-        if (!hasFloatingBadge) {
-            const int iconLeftOffset = leftPad + (hasAccent ? 5 : 0);
-            QRect hdrIconRect(static_cast<int>(cardRect.left()) + iconLeftOffset,
-                              static_cast<int>(hdrMidY) - iconDim / 2,
-                              iconDim, iconDim);
-            if (!icon.isNull()) {
-                icon.paint(painter, hdrIconRect);
-            }
-            textLeft = hdrIconRect.right() + iconTextGap;
-            iconRightForDot = hdrIconRect.right();
+        const int iconLeftOffset = leftPad + (hasAccent ? 5 : 0);
+        QRect hdrIconRect(static_cast<int>(cardRect.left()) + iconLeftOffset,
+                          static_cast<int>(hdrMidY) - iconDim / 2,
+                          iconDim, iconDim);
+        if (!icon.isNull()) {
+            icon.paint(painter, hdrIconRect);
         }
+        const int textLeft = hdrIconRect.right() + iconTextGap;
+        const int iconRightForDot = hdrIconRect.right();
 
         int rightLimit = static_cast<int>(cardRect.right()) - rightPad;
         rightLimit = paintKeycap(rightLimit, hdrMidY, keycapDim);

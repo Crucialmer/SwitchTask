@@ -232,7 +232,8 @@ Widget::Widget(QWidget* parent) : QWidget(parent), ui(new Ui::Widget) {
     connect(qApp, &QApplication::focusWindowChanged, this, [this](QWindow* focusWindow) {
         if (!this->isVisible()) return;
         const bool isSelfWindow = (focusWindow == this->windowHandle()) ||
-            (popupWidget && popupWidget->windowHandle() && focusWindow == popupWidget->windowHandle());
+            (popupWidget && popupWidget->windowHandle() && focusWindow == popupWidget->windowHandle()) ||
+            (cardBadgeOverlay && cardBadgeOverlay->windowHandle() && focusWindow == cardBadgeOverlay->windowHandle());
         if (focusWindow != nullptr && !isSelfWindow) {
             // 焦点切往同进程设置/更新窗口或菜单时，自动隐藏切换器
             pinned = false;
@@ -1964,6 +1965,13 @@ void Widget::requestShowPinned() {
     forceShow();
 }
 
+void Widget::requestClose() {
+    if (!isVisible())
+        return;
+    pinned = false;
+    hide();
+}
+
 /// 单击图标：选中目标并立即切换（鼠标确认路径；事件过滤器与 pressed 信号兜底共用）
 void Widget::handleIconClick(QListWidgetItem* item) {
     if (!this->isVisible()) return;
@@ -2676,10 +2684,10 @@ void Widget::syncCardThumbnails() {
             }
         }
 
-        // 收集左下角浮空毛玻璃应用角标（大卡 40px 底座 / 中卡 32px 底座；超密集小卡自动隐藏）
+        // 收集左下角浮空毛玻璃应用角标（大卡 36px 底座 / 中卡 30px 底座；超密集小卡自动隐藏）
         if (thumbCardHeaderH >= 30) {
-            const int plinth = (thumbCardHeaderH >= 35) ? 40 : 32;
-            const int inset = (thumbCardHeaderH >= 35) ? 8 : 6;
+            const int plinth = (thumbCardHeaderH >= 35) ? 36 : 30;
+            const int inset = (thumbCardHeaderH >= 35) ? 7 : 5;
             if (thumbWell.width() >= plinth + inset * 2 + 12 &&
                 thumbWell.height() >= plinth + inset * 2 + 12) {
                 CardBadgeItem b;

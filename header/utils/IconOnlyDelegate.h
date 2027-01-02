@@ -14,7 +14,7 @@ class IconOnlyDelegate : public QStyledItemDelegate {
     QColor hoverColor;
     QColor hoverStrokeColor;
     bool m_isDark = true;
-    SwitcherLayout m_layout = LayoutGrid;
+    SwitcherLayout m_layout = LayoutThumbCards;
     int m_cardW = 228;
     int m_cardH = 44;
     int m_cardIconDim = 24;

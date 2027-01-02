@@ -27,6 +27,9 @@ namespace {
     // requestShowPinned 会被误判为"再次按下=确认切换"，导致弹出窗口刚显示就被切走（无法保持）。
     // 仅对 Ctrl+Alt+Tab 呼出去重；普通 Alt+Tab 的重复仍放行（按住 Tab 连续切换是原设计行为）。
     static bool s_ctrlTabDown = false;
+    // Alt+Tab 呼出/关闭开关自动重复守卫（仅用于默认 SwitchPinned 模式，避免按住 Tab 反复闪开闪关）
+    static bool s_altTabDown = false;
+    static ULONGLONG s_altTabDownAt = 0;
 
     // Ctrl+W 自动重复守卫：按住 Ctrl+W 时系统会连续触发重复 keydown；此时若每个重复都执行关闭，
     // 会在"条目被移除后自动改选"的语义下连续关闭用户并未选中的窗口——按住只关一个，松开再按关下一个。
@@ -149,20 +152,29 @@ LRESULT CALLBACK keyboardProc(int nCode, WPARAM wParam, LPARAM lParam) {
                     const ULONGLONG nowMs = GetTickCount64();
                     const ULONGLONG lastReqMs = Hooker::s_showRequestedAt.load(std::memory_order_acquire);
                     const bool showRecentlyQueued = (lastReqMs != 0 && nowMs >= lastReqMs && (nowMs - lastReqMs) < 250);
+                    const bool releaseAltMode = Hooker::s_releaseAltSwitch.load(std::memory_order_acquire);
+                    if (!releaseAltMode) {
+                        // 默认驻留模式（SwitchPinned）：Alt+Tab 为“呼出 / 再次按下关闭”切换开关
+                        if (s_altTabDown && (nowMs - s_altTabDownAt) < 2000)
+                            return 1; // 吞掉按住 Tab 期间的系统自动重复 keydown
+                        s_altTabDown = true;
+                        s_altTabDownAt = nowMs;
+                        if (isPopupActive || showRecentlyQueued) {
+                            Hooker::s_showRequestedAt.store(0, std::memory_order_release);
+                            QMetaObject::invokeMethod(targetWidget, "requestClose", Qt::QueuedConnection);
+                        } else {
+                            Hooker::s_showRequestedAt.store(nowMs, std::memory_order_release);
+                            QMetaObject::invokeMethod(targetWidget, "requestShowPinned", Qt::QueuedConnection);
+                        }
+                        return 1; // 阻止事件传递
+                    }
                     if (isPopupActive || showRecentlyQueued) {
-                        // 弹出器已显示或刚入队呼出：利用 Qt 事件队列 FIFO 顺序直接转发循环选择，
-                        // 根治快速连按 Alt+Tab+Tab 时第二下 Tab 误重置列表并吃掉切换的竞态
+                        // 经典释放即切换模式：按住 Alt 连按 Tab 继续循环选择
                         QApplication::postEvent(targetWidget, new QKeyEvent(QEvent::KeyPress, Qt::Key_Tab, Qt::AltModifier | shiftModifier));
                     } else if (receiverHwnd != GetForegroundWindow()) { // not Foreground
                         Hooker::s_showRequestedAt.store(nowMs, std::memory_order_release);
-                        if (Hooker::s_releaseAltSwitch.load(std::memory_order_acquire)) {
-                            // 经典模式：松开 Alt 即刻切换至当前选中窗口
-                            Hooker::s_altGroupActive.store(true, std::memory_order_release);
-                            QMetaObject::invokeMethod(targetWidget, "requestShow", Qt::QueuedConnection);
-                        } else {
-                            // 默认方案A：松开 Alt 后切换器保持显示，Enter/空格/点击确认，Esc 取消
-                            QMetaObject::invokeMethod(targetWidget, "requestShowPinned", Qt::QueuedConnection);
-                        }
+                        Hooker::s_altGroupActive.store(true, std::memory_order_release);
+                        QMetaObject::invokeMethod(targetWidget, "requestShow", Qt::QueuedConnection);
                     } else {
                         // 转发Alt+Tab给Widget
                         QApplication::postEvent(targetWidget, new QKeyEvent(QEvent::KeyPress, Qt::Key_Tab, Qt::AltModifier | shiftModifier)); // async
@@ -268,8 +280,10 @@ LRESULT CALLBACK keyboardProc(int nCode, WPARAM wParam, LPARAM lParam) {
             }
         } else if (wParam == WM_KEYUP || wParam == WM_SYSKEYUP) {
             // 跟踪修饰键释放状态（零系统调用；复用外层 pKeyBoard，消除 MSVC C4456 遮蔽警告）
-            if (pKeyBoard->vkCode == VK_LMENU || pKeyBoard->vkCode == VK_RMENU || pKeyBoard->vkCode == VK_MENU)
+            if (pKeyBoard->vkCode == VK_LMENU || pKeyBoard->vkCode == VK_RMENU || pKeyBoard->vkCode == VK_MENU) {
                 s_altDown = false;
+                s_altTabDown = false;
+            }
             else if (pKeyBoard->vkCode == VK_LCONTROL || pKeyBoard->vkCode == VK_RCONTROL || pKeyBoard->vkCode == VK_CONTROL)
                 s_ctrlDown = false;
             else if (pKeyBoard->vkCode == VK_LSHIFT || pKeyBoard->vkCode == VK_RSHIFT || pKeyBoard->vkCode == VK_SHIFT)
@@ -277,8 +291,10 @@ LRESULT CALLBACK keyboardProc(int nCode, WPARAM wParam, LPARAM lParam) {
             else if (pKeyBoard->vkCode == VK_LWIN || pKeyBoard->vkCode == VK_RWIN)
                 s_winDown = false;
 
-            if (pKeyBoard->vkCode == VK_TAB)
+            if (pKeyBoard->vkCode == VK_TAB) {
                 s_ctrlTabDown = false; // 释放时重置自动重复守卫
+                s_altTabDown = false;
+            }
             if (pKeyBoard->vkCode == 'W')
                 s_wDown = false; // Ctrl+W 释放：重置自动重复守卫
 
