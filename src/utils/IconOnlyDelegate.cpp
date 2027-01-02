@@ -229,14 +229,12 @@ void IconOnlyDelegate::paint(QPainter* painter, const QStyleOptionViewItem& opti
             painter->drawPath(cardPath);
         }
 
-        // 卡片顶栏（三档随卡片尺寸自适应）：大卡 36/18/14px、中卡 32/16/13px、密集卡 26/14/12px
+        // 卡片顶栏（极简单一锚点：品牌色竖标 + 粗体标题 + 状态点 + 键帽；软件图标统一由缩略图左下角浮空角标承载）
         const bool isLargeCard = (m_cardHeaderH >= 35);
         const bool isMediumCard = (!isLargeCard && m_cardHeaderH >= 30);
-        const int iconDim = isLargeCard ? 18 : (isMediumCard ? 16 : 14);
         const int leftPad = isLargeCard ? 10 : (isMediumCard ? 8 : 7);
         const int rightPad = isLargeCard ? 8 : (isMediumCard ? 7 : 6);
         const int keycapDim = isLargeCard ? 18 : (isMediumCard ? 16 : 15);
-        const int iconTextGap = isLargeCard ? 7 : (isMediumCard ? 6 : 5);
         const int titlePx = isLargeCard ? 14 : (isMediumCard ? 13 : 12);
 
         const qreal hdrTop = cardRect.top();
@@ -278,23 +276,15 @@ void IconOnlyDelegate::paint(QPainter* painter, const QStyleOptionViewItem& opti
             painter->drawRoundedRect(pillRect, 1.5, 1.5);
         }
 
-        // 顶栏始终呈现高清软件图标（位于品牌色锚点竖条右侧），与缩略图左下角浮空毛玻璃角标呼应
+        // 单一视觉锚点：去掉顶栏重复小图标，标题直接紧随品牌色竖标排布，留出更宽中文标题空间
         auto icon = qvariant_cast<QIcon>(index.data(Qt::DecorationRole));
-        const int iconLeftOffset = leftPad + (hasAccent ? 5 : 0);
-        QRect hdrIconRect(static_cast<int>(cardRect.left()) + iconLeftOffset,
-                          static_cast<int>(hdrMidY) - iconDim / 2,
-                          iconDim, iconDim);
-        if (!icon.isNull()) {
-            icon.paint(painter, hdrIconRect);
-        }
-        const int textLeft = hdrIconRect.right() + iconTextGap;
-        const int iconRightForDot = hdrIconRect.right();
+        const int textLeft = static_cast<int>(cardRect.left()) + (hasAccent ? 13 : leftPad);
 
         int rightLimit = static_cast<int>(cardRect.right()) - rightPad;
         rightLimit = paintKeycap(rightLimit, hdrMidY, keycapDim);
 
         auto drawHdrDot = [&](const QColor& col) {
-            if (rightLimit - 10 < iconRightForDot + 28)
+            if (rightLimit - 10 < textLeft + 28)
                 return;
             painter->setPen(Qt::NoPen);
             painter->setBrush(col);

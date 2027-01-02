@@ -86,7 +86,7 @@ void CardBadgeOverlay::paintEvent(QPaintEvent* event) {
         if (r.width() < 16.0 || r.height() < 16.0)
             continue;
 
-        const qreal cornerR = (r.width() >= 34.0) ? 9.5 : 8.0;
+        const qreal cornerR = (r.width() >= 34.0) ? 9.5 : (r.width() >= 28.0 ? 8.0 : 6.0);
 
         // 双层柔和环境投影：确保角标在深色/浅色任意画面角落都清晰悬浮
         painter.setPen(Qt::NoPen);
@@ -131,7 +131,7 @@ void CardBadgeOverlay::paintEvent(QPaintEvent* event) {
 
         // 居中高清应用图标
         if (!item.icon.isNull()) {
-            const qreal pad = (r.width() >= 34.0) ? 5.0 : 4.0;
+            const qreal pad = (r.width() >= 34.0) ? 5.0 : (r.width() >= 28.0 ? 4.0 : 3.0);
             const QRect iconRect = r.adjusted(pad, pad, -pad, -pad).toAlignedRect();
             if (item.isOtherDesktop)
                 painter.setOpacity(0.85);

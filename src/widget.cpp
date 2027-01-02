@@ -2684,26 +2684,24 @@ void Widget::syncCardThumbnails() {
             }
         }
 
-        // 收集左下角浮空毛玻璃应用角标（大卡 36px 底座 / 中卡 30px 底座；超密集小卡自动隐藏）
-        if (thumbCardHeaderH >= 30) {
-            const int plinth = (thumbCardHeaderH >= 35) ? 36 : 30;
-            const int inset = (thumbCardHeaderH >= 35) ? 7 : 5;
-            if (thumbWell.width() >= plinth + inset * 2 + 12 &&
-                thumbWell.height() >= plinth + inset * 2 + 12) {
-                CardBadgeItem b;
-                b.hwnd = info.hwnd;
-                b.badgeRect = QRectF(
-                    thumbWell.left() + inset,
-                    thumbWell.bottom() - inset - plinth + 1,
-                    plinth,
-                    plinth
-                );
-                b.icon = item->icon();
-                b.accent = info.appAccent;
-                b.isSelected = (item == curItem);
-                b.isOtherDesktop = info.isOnOtherDesktop;
-                badges.append(std::move(b));
-            }
+        // 收集左下角浮空毛玻璃应用角标（大卡 36px / 中卡 30px / 密集卡 22px，全档位统一保留）
+        const int plinth = (thumbCardHeaderH >= 35) ? 36 : (thumbCardHeaderH >= 30 ? 30 : 22);
+        const int inset = (thumbCardHeaderH >= 35) ? 7 : (thumbCardHeaderH >= 30 ? 5 : 4);
+        if (thumbWell.width() >= plinth + inset * 2 + 6 &&
+            thumbWell.height() >= plinth + inset * 2 + 6) {
+            CardBadgeItem b;
+            b.hwnd = info.hwnd;
+            b.badgeRect = QRectF(
+                thumbWell.left() + inset,
+                thumbWell.bottom() - inset - plinth + 1,
+                plinth,
+                plinth
+            );
+            b.icon = item->icon();
+            b.accent = info.appAccent;
+            b.isSelected = (item == curItem);
+            b.isOtherDesktop = info.isOnOtherDesktop;
+            badges.append(std::move(b));
         }
 
         const RECT rcSource = Util::computeThumbnailSourceRect(info.hwnd, srcSize);
