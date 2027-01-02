@@ -3,6 +3,7 @@
 
 #include <QRegularExpression>
 #include <QList>
+#include <QRect>
 #include <QSet>
 #include <QString>
 #include <QStringList>
@@ -334,7 +335,16 @@ namespace CoreLogic {
         int panelH = 300;
     };
 
-    /// 计算 macOS 26 同心实时缩略图卡片矩阵几何参数（最大化单卡可视面积、零滚动自适应）
+    /// 按显示器逻辑可用宽度返回缩略图卡片的「黄金单行上限」
+    inline int preferredThumbMaxCols(int availW) {
+        if (availW < 800)  return 2; // 窄竖屏副屏
+        if (availW < 1100) return 3; // 标准竖屏副屏
+        if (availW < 2300) return 4; // 笔记本与主流 1080p / 4K@200%
+        if (availW < 3200) return 5; // 2K@100% / 4K@150%
+        return 6;                    // 21:9 带鱼屏 / 4K@100%+
+    }
+
+    /// 计算 macOS 26 同心实时缩略图卡片矩阵几何参数（分辨率自适应固定每行上限 + 末行居中、零滚动自适应）
     inline ThumbCardGridMetrics computeThumbCardMetrics(
         int availW,
         int availH,
@@ -356,37 +366,58 @@ namespace CoreLogic {
         const int maxInnerH = qMax(160, availH - 64 - chromeH);
         const int maxCardW = qBound(260, qRound(availW * 0.28), 520);
 
-        const int maxTryCols = qMin(effectiveCount, effectiveCount > 40 ? 10 : 8);
-        double bestScore = -1.0;
-        bool found = false;
-
-        for (int c = 1; c <= maxTryCols; ++c) {
-            const int r = (effectiveCount + c - 1) / c;
-            const int wByCols = qMin(maxCardW, maxInnerW / c);
+        auto evalCols = [&](int c) {
+            ThumbCardGridMetrics res;
+            const int useC = qBound(1, c, effectiveCount);
+            const int r = (effectiveCount + useC - 1) / useC;
+            const int wByCols = qMin(maxCardW, maxInnerW / useC);
             const int hByRows = maxInnerH / r;
-            if (found && (wByCols < 110 || hByRows < 80))
-                continue;
-
             const int hdrH = (wByCols >= 260 && hByRows >= 190) ? 36
                            : (wByCols >= 180 && hByRows >= 125) ? 32
                            : 26;
             const int availThumbH = qMax(40, hByRows - hdrH);
             const int wByH = qRound(availThumbH * 1.68);
-            const int candW = qMax(100, qMin(wByCols, wByH));
-            const int candH = qMin(hByRows, hdrH + qMax(40, qRound(candW / 1.68)));
+            res.cols = useC;
+            res.rows = r;
+            res.cardW = qMax(100, qMin(wByCols, wByH));
+            res.cardH = qMin(hByRows, hdrH + qMax(40, qRound(res.cardW / 1.68)));
+            res.headerH = hdrH;
+            return res;
+        };
 
-            double score = static_cast<double>(candW) * static_cast<double>(candH);
-            if (c >= r)
-                score *= 1.04; // 偏好横向舒展的矩阵比例
-
-            if (score > bestScore) {
-                bestScore = score;
-                m.cols = c;
-                m.rows = r;
-                m.cardW = candW;
-                m.cardH = candH;
-                m.headerH = hdrH;
-                found = true;
+        const int baseCols = qMin(effectiveCount, preferredThumbMaxCols(availW));
+        if (effectiveCount <= baseCols) {
+            // 未超过单行上限：始终单行舒展排开（不提前拆行）
+            m = evalCols(effectiveCount);
+        } else {
+            // 超过单行上限：只要行高与卡宽保持舒适可读，严格锁定每行上限不拆分前排（末行由视图居中）
+            const auto fixedM = evalCols(baseCols);
+            const int fixedHByRows = maxInnerH / fixedM.rows;
+            if (fixedHByRows >= 190 && fixedM.cardW >= 200) {
+                m = fixedM;
+            } else {
+                // 超多窗口（17~50+）：放宽列数追求最大单卡可视面积，保住完全无滚动
+                const int maxTryCols = qMin(effectiveCount, effectiveCount > 40 ? 10 : 8);
+                double bestScore = -1.0;
+                bool found = false;
+                for (int c = baseCols; c <= maxTryCols; ++c) {
+                    const auto cand = evalCols(c);
+                    const int wByCols = qMin(maxCardW, maxInnerW / cand.cols);
+                    const int hByRows = maxInnerH / cand.rows;
+                    if (found && (wByCols < 110 || hByRows < 80))
+                        continue;
+                    double score = static_cast<double>(cand.cardW) * static_cast<double>(cand.cardH);
+                    if (cand.cols >= cand.rows)
+                        score *= 1.04;
+                    if (score > bestScore) {
+                        bestScore = score;
+                        m = cand;
+                        found = true;
+                    }
+                }
+                if (!found) {
+                    m = fixedM;
+                }
             }
         }
 
@@ -395,6 +426,51 @@ namespace CoreLogic {
         m.panelW = qMin(availW, m.listW + marginLR * 2);
         m.panelH = qMin(availH, chromeH + m.listH);
         return m;
+    }
+
+    /// 计算末行水平居中网格中单个条目的局部矩形（前排严格保持固定列宽与横坐标不抖动）
+    inline QRect computeCenteredGridItemRect(int index, int count, int cols, int cellW, int cellH) {
+        if (index < 0 || index >= count || cols <= 0 || cellW <= 0 || cellH <= 0)
+            return {};
+        const int totalRows = (count + cols - 1) / cols;
+        const int row = index / cols;
+        const int col = index % cols;
+        int xOffset = 0;
+        if (totalRows > 1 && row == totalRows - 1) {
+            const int itemsInLastRow = count - (totalRows - 1) * cols;
+            if (itemsInLastRow > 0 && itemsInLastRow < cols) {
+                xOffset = ((cols - itemsInLastRow) * cellW) / 2;
+            }
+        }
+        return QRect(xOffset + col * cellW, row * cellH, cellW, cellH);
+    }
+
+    /// 末行居中网格下按「视觉中心 X 最近」计算 ↑ / ↓ 方向键目标索引
+    inline int findVerticalNeighborRow(int cur, int count, int cols, int cellW, int cellH, bool down) {
+        if (count <= 0 || cols <= 0)
+            return 0;
+        const int safeCur = qBound(0, cur, count - 1);
+        const int totalRows = (count + cols - 1) / cols;
+        if (totalRows <= 1)
+            return safeCur;
+
+        const int curRow = safeCur / cols;
+        const int targetRow = (curRow + (down ? 1 : -1) + totalRows) % totalRows;
+        const int curCenterX = computeCenteredGridItemRect(safeCur, count, cols, cellW, cellH).center().x();
+
+        const int startIdx = targetRow * cols;
+        const int endIdx = qMin(count, startIdx + cols);
+        int bestIdx = startIdx;
+        int bestDist = INT_MAX;
+        for (int i = startIdx; i < endIdx; ++i) {
+            const int cx = computeCenteredGridItemRect(i, count, cols, cellW, cellH).center().x();
+            const int dist = qAbs(cx - curCenterX);
+            if (dist < bestDist) {
+                bestDist = dist;
+                bestIdx = i;
+            }
+        }
+        return bestIdx;
     }
 
     struct TaskbarOrderEntry {

@@ -43,6 +43,7 @@ namespace Ui {
 QT_END_NAMESPACE
 
 class IconOnlyDelegate;
+class CenteredGridListWidget;
 class QLineEdit;
 class QVariantAnimation;
 class ThumbnailPopupWidget;
@@ -141,6 +142,7 @@ private:
 
 private:
     Ui::Widget* ui;
+    CenteredGridListWidget* centeredLw = nullptr;
     QListWidget* lw = nullptr;
     int itemsPerRow = 0; // 当前布局的每行条目数（0 = 单行，由 recomputeAdaptiveGrid 计算）
     IconOnlyDelegate* iconDelegate = nullptr; // 列表 delegate（自绘 macOS 26 Liquid Glass 聚光透镜与图标）

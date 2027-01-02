@@ -6,6 +6,7 @@
 #include <QScreen>
 #include "utils/setWindowBlur.h"
 #include "utils/IconOnlyDelegate.h"
+#include "utils/CenteredGridListWidget.h"
 #include <QPainter>
 #include <QPainterPath>
 #include <QPen>
@@ -114,7 +115,11 @@ void reannotateListWidgetGroups(QListWidget* listWidget) {
 
 Widget::Widget(QWidget* parent) : QWidget(parent), ui(new Ui::Widget) {
     ui->setupUi(this);
-    lw = ui->listWidget;
+    centeredLw = new CenteredGridListWidget(this);
+    centeredLw->setGeometry(ui->listWidget->geometry());
+    ui->listWidget->hide();
+    ui->listWidget->deleteLater();
+    lw = centeredLw;
     ui->label->setTextFormat(Qt::PlainText); // 标题按纯文本渲染：防止窗口标题中的“伪 HTML”片段被富文本解析（省略号宽度按纯文本计算，两者保持一致）
     setWindowFlag(Qt::WindowStaysOnTopHint);
     setWindowFlag(Qt::FramelessWindowHint);
@@ -466,14 +471,23 @@ void Widget::keyPressEvent(QKeyEvent* event) {
             if (cardRows > 1 && cardCols > 0 && lw && lw->count() > 0) {
                 const int cur = qMax(0, lw->currentRow());
                 const int n = lw->count();
-                int next = cur + (key == Qt::Key_Down ? cardCols : -cardCols);
-                if (next >= n) {
-                    next = cur % cardCols;
-                } else if (next < 0) {
-                    const int col = cur % cardCols;
-                    int target = (cardRows - 1) * cardCols + col;
-                    if (target >= n) target = n - 1;
-                    next = target;
+                int next = cur;
+                if (cachedLayout == LayoutThumbCards) {
+                    next = CoreLogic::findVerticalNeighborRow(
+                        cur, n, cardCols,
+                        lw->gridSize().width(), lw->gridSize().height(),
+                        key == Qt::Key_Down
+                    );
+                } else {
+                    next = cur + (key == Qt::Key_Down ? cardCols : -cardCols);
+                    if (next >= n) {
+                        next = cur % cardCols;
+                    } else if (next < 0) {
+                        const int col = cur % cardCols;
+                        int target = (cardRows - 1) * cardCols + col;
+                        if (target >= n) target = n - 1;
+                        next = target;
+                    }
                 }
                 lw->setCurrentRow(next);
             } else {
@@ -660,6 +674,9 @@ void Widget::applyLayoutModeToListWidget() {
     )"));
     if (iconDelegate) {
         iconDelegate->setLayoutMode(cachedLayout);
+    }
+    if (centeredLw && cachedLayout != LayoutThumbCards) {
+        centeredLw->setCenteredGrid(false);
     }
 }
 
@@ -1821,6 +1838,9 @@ void Widget::relayoutGeometry(QScreen* targetScreen) {
                 item->setSizeHint(cellSize);
         }
         lw->setFixedSize(m.listW + 2, m.listH + 2);
+        if (centeredLw) {
+            centeredLw->setCenteredGrid(true, m.cols, m.cardW, m.cardH);
+        }
 
         QRect thisRect(0, 0, m.panelW, m.panelH);
         QPoint opticalCenter = availGeo.center();

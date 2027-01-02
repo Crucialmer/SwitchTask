@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(SwitchTask VERSION 4.5.0) # SwitchTask v4.5 版本
+project(SwitchTask VERSION 4.6.0) # SwitchTask v4.6 版本
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -58,6 +58,8 @@ add_executable(${PROJECT_NAME} src/main.cpp
         src/utils/setWindowBlur.cpp
         src/utils/IconOnlyDelegate.cpp
         header/utils/IconOnlyDelegate.h
+        src/utils/CenteredGridListWidget.cpp
+        header/utils/CenteredGridListWidget.h
         header/utils/uiautomation.h
         src/utils/uiautomation.cpp
         src/utils/AppUtil.cpp

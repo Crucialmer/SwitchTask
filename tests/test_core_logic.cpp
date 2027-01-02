@@ -209,24 +209,43 @@ void testPillCardMetrics() {
 }
 
 void testThumbCardMetrics() {
-    // 1. 1080p 经典小规模布局
+    // 1. 分辨率自适应黄金单行上限
+    CHECK(CoreLogic::preferredThumbMaxCols(720) == 2);
+    CHECK(CoreLogic::preferredThumbMaxCols(1080) == 3);
+    CHECK(CoreLogic::preferredThumbMaxCols(1536) == 4);
+    CHECK(CoreLogic::preferredThumbMaxCols(1920) == 4);
+    CHECK(CoreLogic::preferredThumbMaxCols(2560) == 5);
+    CHECK(CoreLogic::preferredThumbMaxCols(3440) == 6);
+    CHECK(CoreLogic::preferredThumbMaxCols(3840) == 6);
+
+    // 2. 1080p：1~4 窗单行舒展；5~16 窗严格锁定 4 列不拆分前排（前 4 张位置与尺寸稳定）
     {
         const auto m1 = CoreLogic::computeThumbCardMetrics(1920, 1032, 1, 24, 24, 16, false);
-        CHECK(m1.cols == 1 && m1.rows == 1);
-        CHECK(m1.panelW <= 1920 && m1.panelH <= 1032);
+        CHECK(m1.cols == 1 && m1.rows == 1 && m1.panelW <= 1920 && m1.panelH <= 1032);
 
         const auto m2 = CoreLogic::computeThumbCardMetrics(1920, 1032, 2, 24, 24, 16, false);
         CHECK(m2.cols == 2 && m2.rows == 1);
 
+        const auto m3 = CoreLogic::computeThumbCardMetrics(1920, 1032, 3, 24, 24, 16, false);
+        CHECK(m3.cols == 3 && m3.rows == 1);
+
         const auto m4 = CoreLogic::computeThumbCardMetrics(1920, 1032, 4, 24, 24, 16, false);
-        CHECK(m4.cols == 2 && m4.rows == 2);
+        CHECK(m4.cols == 4 && m4.rows == 1 && m4.headerH == 36);
+
+        const auto m5 = CoreLogic::computeThumbCardMetrics(1920, 1032, 5, 24, 24, 16, false);
+        CHECK(m5.cols == 4 && m5.rows == 2 && m5.cardW == m4.cardW && m5.cardH == m4.cardH);
 
         const auto m6 = CoreLogic::computeThumbCardMetrics(1920, 1032, 6, 24, 24, 16, false);
-        CHECK(m6.cols == 3 && m6.rows == 2);
-        CHECK(m6.headerH == 36);
+        CHECK(m6.cols == 4 && m6.rows == 2 && m6.headerH == 36);
+
+        const auto m12 = CoreLogic::computeThumbCardMetrics(1920, 1032, 12, 24, 24, 16, false);
+        CHECK(m12.cols == 4 && m12.rows == 3);
+
+        const auto m16 = CoreLogic::computeThumbCardMetrics(1920, 1032, 16, 24, 24, 16, false);
+        CHECK(m16.cols == 4 && m16.rows == 4);
     }
-    // 2. 1080p 12 / 24 / 30 / 50 窗口：全场景零滚动且单卡保持可读
-    for (int n : {12, 24, 30, 50}) {
+    // 3. 1080p 超多窗口（24 / 30 / 50）：平滑扩列保住完全无滚动
+    for (int n : {24, 30, 50}) {
         const auto m = CoreLogic::computeThumbCardMetrics(1920, 1032, n, 24, 24, 16, false);
         CHECK(m.cols * m.rows >= n);
         CHECK(m.panelW <= 1920 && m.panelH <= 1032);
@@ -238,10 +257,17 @@ void testThumbCardMetrics() {
             CHECK(m.headerH <= 32);
         }
     }
-    // 3. 2K / 4K / 8K / 720×1200 竖屏
+    // 4. 2K / 带鱼屏 / 4K / 8K / 720×1200 竖屏
     {
-        const auto m2k = CoreLogic::computeThumbCardMetrics(2560, 1392, 9, 24, 24, 16, false);
-        CHECK(m2k.cols * m2k.rows >= 9 && m2k.panelW <= 2560 && m2k.panelH <= 1392);
+        const auto m2k5 = CoreLogic::computeThumbCardMetrics(2560, 1392, 5, 24, 24, 16, false);
+        CHECK(m2k5.cols == 5 && m2k5.rows == 1);
+        const auto m2k6 = CoreLogic::computeThumbCardMetrics(2560, 1392, 6, 24, 24, 16, false);
+        CHECK(m2k6.cols == 5 && m2k6.rows == 2);
+
+        const auto mUw6 = CoreLogic::computeThumbCardMetrics(3440, 1440, 6, 24, 24, 16, false);
+        CHECK(mUw6.cols == 6 && mUw6.rows == 1);
+        const auto mUw7 = CoreLogic::computeThumbCardMetrics(3440, 1440, 7, 24, 24, 16, false);
+        CHECK(mUw7.cols == 6 && mUw7.rows == 2);
 
         const auto m4k = CoreLogic::computeThumbCardMetrics(3840, 2112, 16, 24, 24, 16, true);
         CHECK(m4k.cols * m4k.rows >= 16 && m4k.panelW <= 3840 && m4k.panelH <= 2112);
@@ -252,7 +278,24 @@ void testThumbCardMetrics() {
         const auto mPort = CoreLogic::computeThumbCardMetrics(720, 1200, 10, 24, 24, 16, false);
         CHECK(mPort.cols * mPort.rows >= 10 && mPort.panelW <= 720 && mPort.panelH <= 1200);
     }
-    // 4. 搜索空结果守卫
+    // 5. 末行居中坐标与最近 X 垂直方向键导航
+    {
+        CHECK(CoreLogic::computeCenteredGridItemRect(0, 5, 4, 200, 100) == QRect(0, 0, 200, 100));
+        CHECK(CoreLogic::computeCenteredGridItemRect(3, 5, 4, 200, 100) == QRect(600, 0, 200, 100));
+        CHECK(CoreLogic::computeCenteredGridItemRect(4, 5, 4, 200, 100) == QRect(300, 100, 200, 100));
+        CHECK(CoreLogic::computeCenteredGridItemRect(4, 6, 4, 200, 100) == QRect(200, 100, 200, 100));
+        CHECK(CoreLogic::computeCenteredGridItemRect(5, 6, 4, 200, 100) == QRect(400, 100, 200, 100));
+        CHECK(CoreLogic::computeCenteredGridItemRect(4, 7, 4, 200, 100) == QRect(100, 100, 200, 100));
+        CHECK(CoreLogic::computeCenteredGridItemRect(6, 7, 4, 200, 100) == QRect(500, 100, 200, 100));
+
+        CHECK(CoreLogic::findVerticalNeighborRow(0, 5, 4, 200, 100, true) == 4);
+        CHECK(CoreLogic::findVerticalNeighborRow(3, 5, 4, 200, 100, true) == 4);
+        CHECK(CoreLogic::findVerticalNeighborRow(0, 6, 4, 200, 100, true) == 4);
+        CHECK(CoreLogic::findVerticalNeighborRow(3, 6, 4, 200, 100, true) == 5);
+        CHECK(CoreLogic::findVerticalNeighborRow(4, 6, 4, 200, 100, false) == 1);
+        CHECK(CoreLogic::findVerticalNeighborRow(5, 6, 4, 200, 100, false) == 2);
+    }
+    // 6. 搜索空结果守卫
     {
         const auto mEmpty = CoreLogic::computeThumbCardMetrics(1920, 1032, 0, 24, 24, 16, true);
         CHECK(mEmpty.cols >= 1 && mEmpty.rows >= 1 && mEmpty.panelH <= 1032);
