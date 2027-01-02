@@ -222,13 +222,8 @@ void IconOnlyDelegate::paint(QPainter* painter, const QStyleOptionViewItem& opti
         const QRectF cardRect = QRectF(option.rect).adjusted(5.0, 5.0, -5.0, -5.0);
         const QPainterPath cardPath = Util::continuousRoundedRectPath(cardRect, 12.0);
         if (!isSelected) {
-            const bool hovered = (option.state & QStyle::State_MouseOver);
-            const QColor fill = hovered
-                ? (m_isDark ? QColor(255, 255, 255, 26) : QColor(255, 255, 255, 200))
-                : (m_isDark ? QColor(255, 255, 255, 15) : QColor(255, 255, 255, 145));
-            const QColor stroke = hovered
-                ? (m_isDark ? QColor(255, 255, 255, 58) : QColor(0, 0, 0, 32))
-                : (m_isDark ? QColor(255, 255, 255, 28) : QColor(0, 0, 0, 20));
+            const QColor fill = m_isDark ? QColor(255, 255, 255, 15) : QColor(255, 255, 255, 145);
+            const QColor stroke = m_isDark ? QColor(255, 255, 255, 28) : QColor(0, 0, 0, 20);
             painter->setBrush(fill);
             painter->setPen(QPen(stroke, 1.0));
             painter->drawPath(cardPath);

@@ -2169,8 +2169,8 @@ bool Widget::eventFilter(QObject* watched, QEvent* event) {
         }
     }
     if ((watched == lw || watched == lw->viewport()) && event->type() == QEvent::MouseMove) {
-        // 悬停实时选中：鼠标移到某图标上，选中项立即切到该窗口（currentItemChanged → 底部描述实时更新）
-        if (this->isVisible()) {
+        // 悬停实时选中：经典图标网格与胶囊卡片模式跟随鼠标预览；缩略图卡片模式保留键盘选中态不被悬停抢占
+        if (this->isVisible() && cachedLayout != LayoutThumbCards) {
             auto* me = static_cast<QMouseEvent*>(event);
             if (auto* item = lw->itemAt(lw->viewport()->mapFromGlobal(me->globalPosition().toPoint()))) {
                 if (lw->currentItem() != item)
